@@ -1,0 +1,694 @@
+﻿<#
+.SYNOPSIS
+  setup-apps: Portable Apps aus GitHub-Releases installieren und aktualisieren, ohne Adminrechte.
+
+.DESCRIPTION
+  Liest eine App-Liste (CSV), prüft je App die neueste Version (GitHub Releases API),
+  vergleicht nach SemVer und installiert portable nach <AppDir>\<Name>-<Version>\.
+  Eine Junction <AppDir>\<Name> zeigt auf die aktuelle Version, im Startmenü (Benutzer)
+  liegt eine Verknüpfung unter "Portable Apps".
+
+  Woher die App-Liste kommt (in dieser Reihenfolge):
+    1. Online-Liste: -ListUrl / -Repo, sonst aus setup-apps.config.json,
+       sonst https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv
+    2. Fällt online aus: apps.csv neben diesem Skript (Repo-Checkout)
+    3. Eigene Ergänzungen: <AppDir>\apps.local.csv (gewinnt bei gleichem Namen)
+
+  Beim ersten Start im Menü fragt das Skript nach Online-Liste und Zielordner und
+  speichert beides in setup-apps.config.json neben dem Skript (nicht im Repo).
+
+  CSV-Spalten:
+    Name          Anzeigename, zugleich Ordner-Präfix
+    Type          github | url
+    Source        github: owner/repo   url: direkte Download-URL
+    AssetPattern  Regex auf den Asset-Dateinamen (github)
+    Channel       stable (ohne Pre-Releases) | pre (neuester inkl. Beta/RC)
+    TagFilter     optionaler Regex auf den Release-Tag (z.B. ^version_3\.)
+    Exe           Programmdatei für die Verknüpfung (wird notfalls gesucht)
+    Description   frei
+
+  Status: fehlt | Update (installiert < neueste) | aktuell | neuer (installiert > neueste,
+  wird bei Updates nicht angefasst). Verglichen wird nach SemVer, siehe Compare-Version.
+
+.EXAMPLE
+  .\Setup-Apps.ps1                          # Menü (beim ersten Start mit Einrichtung)
+  .\Setup-Apps.ps1 -List                    # Status aller Apps
+  .\Setup-Apps.ps1 -Update                  # nur veraltete/fehlende installieren
+  .\Setup-Apps.ps1 -Install FreeCAD,OpenSCAD
+  .\Setup-Apps.ps1 -All -DryRun             # zeigen, was passieren würde
+  .\Setup-Apps.ps1 -Prune -Keep 2           # alte, vom Skript installierte Versionen löschen
+  .\Setup-Apps.ps1 -Repo someone/my-apps -List           # andere Liste (owner/repo)
+  .\Setup-Apps.ps1 -ListUrl https://example.org/apps.csv  # andere Liste (URL)
+  .\Setup-Apps.ps1 -LocalOnly               # ohne Online-Liste
+  .\Setup-Apps.ps1 -Configure               # Einrichtung erneut
+  .\Setup-Apps.ps1 -SelfUpdate              # Skript per git pull aktualisieren
+#>
+[CmdletBinding()]
+param(
+    [string[]]$Install,
+    [switch]$All,
+    [switch]$Update,
+    [switch]$List,
+    [switch]$DryRun,
+    [switch]$Prune,
+    [int]$Keep = 2,
+    [switch]$NoShortcut,
+    [string]$AppDir,
+    [string]$Repo,
+    [string]$Branch = 'main',
+    [Alias('RemoteList')][string]$ListUrl,
+    [switch]$LocalOnly,
+    [switch]$Configure,
+    [switch]$SelfUpdate,
+    [switch]$AllowAdmin
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ConfigFile     = Join-Path $ScriptDir 'setup-apps.config.json'
+$RepoList       = Join-Path $ScriptDir 'apps.csv'
+$DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate)
+
+# --- nur als Benutzer --------------------------------------------------------
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and -not $AllowAdmin) {
+    Write-Host 'Dieses Skript ist für Portable Apps und läuft nur als normaler Benutzer (nicht "Als Administrator").' -ForegroundColor Red
+    Write-Host 'Bitte in einem normalen Terminal starten (oder bewusst mit -AllowAdmin).'
+    exit 1
+}
+
+# --- Konfiguration -----------------------------------------------------------
+# owner/repo, github.com-Link oder direkte URL -> URL der apps.csv
+function Resolve-ListUrl([string]$value, [string]$branch = 'main') {
+    if (-not $value) { return $null }
+    $value = $value.Trim()
+    if ($value -match '^[\w.-]+/[\w.-]+$') {
+        return "https://raw.githubusercontent.com/$value/$branch/apps.csv"
+    }
+    if ($value -match '^https://github\.com/([\w.-]+)/([\w.-]+?)(\.git)?/?$') {
+        return "https://raw.githubusercontent.com/$($Matches[1])/$($Matches[2])/$branch/apps.csv"
+    }
+    if ($value -match '^https://github\.com/([\w.-]+)/([\w.-]+)/blob/(.+)$') {
+        return "https://raw.githubusercontent.com/$($Matches[1])/$($Matches[2])/$($Matches[3])"
+    }
+    return $value
+}
+
+# Standard-Zielordner: liegt das Skript in einem Git-Checkout, dessen Elternordner, sonst der Skriptordner
+function Get-DefaultAppDir {
+    if (Test-Path (Join-Path $ScriptDir '.git')) { return (Split-Path -Parent $ScriptDir) }
+    return $ScriptDir
+}
+
+function Read-Config {
+    if (Test-Path $ConfigFile) {
+        try { return (Get-Content $ConfigFile -Raw | ConvertFrom-Json) } catch { Write-Warning "Konfiguration unlesbar: $ConfigFile" }
+    }
+    return $null
+}
+
+function Save-Config([string]$appDir, [string]$listUrl) {
+    [pscustomobject]@{ AppDir = $appDir; ListUrl = $listUrl } |
+        ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
+    Write-Host "Gespeichert: $ConfigFile" -ForegroundColor DarkGray
+}
+
+function Test-ListUrl([string]$url) {
+    try {
+        $text = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 15).Content
+        return @($text | ConvertFrom-Csv | Where-Object { $_.Name }).Count
+    } catch { return -1 }
+}
+
+# Erststart / -Configure: Online-Liste und Zielordner abfragen
+function Invoke-FirstStart($cfg) {
+    Write-Host ''
+    Write-Host '== setup-apps einrichten ==' -ForegroundColor Cyan
+    Write-Host ''
+    $curUrl = if ($cfg -and $cfg.PSObject.Properties['ListUrl']) { $cfg.ListUrl } else { $DefaultListUrl }
+    if (-not $curUrl) { $curUrl = 'lokal' }
+    while ($true) {
+        Write-Host 'Online-App-Liste: owner/repo, github.com-Link, URL zur CSV oder "lokal" (nur apps.csv hier)'
+        $in = (Read-Host "  [Enter = $curUrl]").Trim()
+        if (-not $in) { $in = $curUrl }
+        if ($in -ieq 'lokal' -or $in -ieq 'local') { $url = ''; break }
+        $url = Resolve-ListUrl $in
+        $n = Test-ListUrl $url
+        if ($n -gt 0) { Write-Host "  ok: $n Apps in $url" -ForegroundColor Green; break }
+        Write-Host "  Nicht erreichbar oder leer: $url" -ForegroundColor Red
+        if ((Read-Host '  Trotzdem verwenden? (j/n)').Trim().ToLower() -eq 'j') { break }
+    }
+    $curDir = if ($cfg -and $cfg.AppDir) { $cfg.AppDir } else { Get-DefaultAppDir }
+    Write-Host ''
+    Write-Host 'Zielordner für die Apps:'
+    $dir = (Read-Host "  [Enter = $curDir]").Trim()
+    if (-not $dir) { $dir = $curDir }
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null; Write-Host "  angelegt: $dir" }
+    Save-Config $dir $url
+    return (Read-Config)
+}
+
+$config = Read-Config
+if ($Interactive -and ($Configure -or -not $config) -and -not ($AppDir -or $ListUrl -or $Repo -or $LocalOnly)) {
+    $config = Invoke-FirstStart $config
+}
+
+# Parameter > Konfiguration > Standard
+if (-not $AppDir) { $AppDir = if ($config -and $config.AppDir) { $config.AppDir } else { Get-DefaultAppDir } }
+if ($Repo) { $ListUrl = Resolve-ListUrl $Repo $Branch }
+elseif ($ListUrl) { $ListUrl = Resolve-ListUrl $ListUrl $Branch }
+elseif ($config -and $config.PSObject.Properties['ListUrl']) { $ListUrl = $config.ListUrl }
+else { $ListUrl = $DefaultListUrl }
+if ($LocalOnly) { $ListUrl = '' }
+
+if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir | Out-Null }
+$LocalList   = Join-Path $AppDir 'apps.local.csv'
+$StateFile   = Join-Path $AppDir 'apps.state.json'
+$DownloadDir = Join-Path $AppDir '_downloads'
+$StartMenu   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Portable Apps'
+$script:ListSource = ''
+
+# --- Hilfsfunktionen ---------------------------------------------------------
+function Get-GitHubHeaders {
+    $h = @{ 'User-Agent' = 'setup-apps'; 'Accept' = 'application/vnd.github+json' }
+    if ($env:GITHUB_TOKEN) { $h['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
+    return $h
+}
+
+function Add-CsvApps($apps, $rows) {
+    $n = 0
+    foreach ($a in $rows) {
+        if ($a.Name -and -not $a.Name.StartsWith('#')) { $apps[$a.Name] = $a; $n++ }
+    }
+    return $n
+}
+
+function Import-AppList {
+    $apps = [ordered]@{}
+    $src = @()
+    $online = $false
+    if ($ListUrl) {
+        try {
+            $text = (Invoke-WebRequest -Uri $ListUrl -UseBasicParsing -TimeoutSec 15).Content
+            $n = Add-CsvApps $apps ($text | ConvertFrom-Csv)
+            if ($n -gt 0) { $online = $true; $src += "online ($n)" }
+        } catch {
+            Write-Host "Online-Liste nicht erreichbar: $ListUrl" -ForegroundColor Yellow
+        }
+    }
+    if (-not $online -and (Test-Path $RepoList)) {
+        $n = Add-CsvApps $apps (Import-Csv $RepoList)
+        $src += "apps.csv ($n)"
+    }
+    if (Test-Path $LocalList) {
+        $n = Add-CsvApps $apps (Import-Csv $LocalList)
+        $src += "apps.local.csv ($n)"
+    }
+    if ($apps.Count -eq 0) { throw "Keine App-Liste gefunden (online: $ListUrl, $RepoList, $LocalList)." }
+    $script:ListSource = $src -join ' + '
+    return @($apps.Values)
+}
+
+function Invoke-SelfUpdate {
+    if (-not (Test-Path (Join-Path $ScriptDir '.git'))) {
+        Write-Host "Kein Git-Checkout in $ScriptDir. Aktualisieren: Repo neu herunterladen oder mit git clonen." -ForegroundColor Yellow
+        return
+    }
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { Write-Host 'git ist nicht installiert.' -ForegroundColor Yellow; return }
+    & $git.Source -C $ScriptDir pull --ff-only
+    if ($LASTEXITCODE -eq 0) { Write-Host 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -ForegroundColor Green }
+}
+
+
+function Get-State {
+    if (Test-Path $StateFile) {
+        $obj = Get-Content $StateFile -Raw | ConvertFrom-Json
+        $ht = @{}
+        foreach ($p in $obj.PSObject.Properties) { $ht[$p.Name] = $p.Value }
+        return $ht
+    }
+    return @{}
+}
+
+function Save-State($state) {
+    $state | ConvertTo-Json -Depth 5 | Set-Content -Path $StateFile -Encoding UTF8
+}
+
+# Version aus Tag: alles ab der ersten Ziffer (version_3.0.0-beta1 -> 3.0.0-beta1)
+function ConvertTo-Version([string]$tag) {
+    if ($tag -match '(\d.*)$') { return $Matches[1] }
+    return $tag
+}
+
+function Get-Latest($app) {
+    switch ($app.Type) {
+        'github' {
+            $uri = "https://api.github.com/repos/$($app.Source)/releases?per_page=30"
+            $rels = Invoke-RestMethod -Uri $uri -Headers (Get-GitHubHeaders)
+            $rels = $rels | Where-Object { -not $_.draft }
+            if ($app.Channel -ne 'pre') { $rels = $rels | Where-Object { -not $_.prerelease } }
+            if ($app.TagFilter) { $rels = $rels | Where-Object { $_.tag_name -match $app.TagFilter } }
+            foreach ($r in $rels) {
+                $asset = $r.assets | Where-Object { $_.name -match $app.AssetPattern } | Select-Object -First 1
+                if ($asset) {
+                    $sha = $null
+                    if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7) }
+                    return [pscustomobject]@{
+                        Version = ConvertTo-Version $r.tag_name
+                        Tag     = $r.tag_name
+                        Url     = $asset.browser_download_url
+                        File    = $asset.name
+                        Sha256  = $sha
+                        Pre     = [bool]$r.prerelease
+                    }
+                }
+            }
+            throw "Kein passendes Asset ('$($app.AssetPattern)') in $($app.Source) gefunden."
+        }
+        'url' {
+            $file = [IO.Path]::GetFileName(([uri]$app.Source).AbsolutePath)
+            $ver = [IO.Path]::GetFileNameWithoutExtension($file)
+            if ($ver -match '(\d[\d\.]*[\w\.-]*)') { $ver = $Matches[1] }
+            return [pscustomobject]@{ Version = $ver; Tag = $ver; Url = $app.Source; File = $file; Sha256 = $null; Pre = $false }
+        }
+        default { throw "Unbekannter Typ '$($app.Type)' bei $($app.Name)." }
+    }
+}
+
+# Versionen vergleichen nach SemVer-Regeln, tolerant für "26.3", "2021.01", "2026.11-RC1".
+# Ergebnis: -1 (a älter), 0 (gleich), 1 (a neuer)
+#   - Build-Infos nach "+" zählen nicht (1.0.0+abc = 1.0.0)
+#   - Zahlenteile numerisch, fehlende Teile = 0 (26.3 = 26.3.0)
+#   - ohne Zusatz ist neuer als mit (3.0.0 > 3.0.0-rc1 > 3.0.0-beta2 > 3.0.0-beta1 > 3.0.0-alpha15)
+#   - im Zusatz: Zahlen numerisch (beta10 > beta9), Text alphabetisch, Zahl < Text
+function Split-VersionTokens([string]$s) {
+    return @([regex]::Matches($s, '\d+|[A-Za-z]+') | ForEach-Object { $_.Value })
+}
+
+function Compare-Version([string]$a, [string]$b) {
+    $a = ([string]$a).Trim() -replace '\+.*$', ''
+    $b = ([string]$b).Trim() -replace '\+.*$', ''
+    if ($a -ieq $b) { return 0 }
+
+    $aCore, $aPre = $a -split '-', 2
+    $bCore, $bPre = $b -split '-', 2
+
+    $an = @($aCore -split '\.'); $bn = @($bCore -split '\.')
+    $len = [Math]::Max($an.Count, $bn.Count)
+    for ($i = 0; $i -lt $len; $i++) {
+        $x = if ($i -lt $an.Count) { $an[$i] } else { '0' }
+        $y = if ($i -lt $bn.Count) { $bn[$i] } else { '0' }
+        $xi = 0L; $yi = 0L
+        $xNum = [long]::TryParse($x, [ref]$xi); $yNum = [long]::TryParse($y, [ref]$yi)
+        if ($xNum -and $yNum) {
+            if ($xi -ne $yi) { if ($xi -lt $yi) { return -1 } else { return 1 } }
+        } else {
+            $c = [string]::Compare($x, $y, $true)
+            if ($c -ne 0) { if ($c -lt 0) { return -1 } else { return 1 } }
+        }
+    }
+
+    if (-not $aPre -and -not $bPre) { return 0 }
+    if (-not $aPre) { return 1 }
+    if (-not $bPre) { return -1 }
+
+    $at = Split-VersionTokens $aPre; $bt = Split-VersionTokens $bPre
+    $len = [Math]::Max($at.Count, $bt.Count)
+    for ($i = 0; $i -lt $len; $i++) {
+        if ($i -ge $at.Count) { return -1 }   # kürzer = älter (beta < beta.1)
+        if ($i -ge $bt.Count) { return 1 }
+        $x = $at[$i]; $y = $bt[$i]
+        $xi = 0L; $yi = 0L
+        $xNum = [long]::TryParse($x, [ref]$xi); $yNum = [long]::TryParse($y, [ref]$yi)
+        if ($xNum -and $yNum) {
+            if ($xi -ne $yi) { if ($xi -lt $yi) { return -1 } else { return 1 } }
+        } elseif ($xNum) { return -1 }
+        elseif ($yNum) { return 1 }
+        else {
+            $c = [string]::Compare($x, $y, $true)
+            if ($c -ne 0) { if ($c -lt 0) { return -1 } else { return 1 } }
+        }
+    }
+    return 0
+}
+
+# Installierte Version: aus State, sonst aus vorhandenen Ordnern <Name>-<ziffer...>
+function Get-Installed($app, $state) {
+    $s = $state[$app.Name]
+    if ($s -and $s.Version -and (Test-Path (Join-Path $AppDir $s.Folder))) { return $s.Version }
+    $pattern = '^' + [regex]::Escape($app.Name) + '[-_](\d.*)$'
+    # bei mehreren Ordnern die höchste Version nehmen
+    $best = $null
+    foreach ($d in (Get-ChildItem $AppDir -Directory -ErrorAction SilentlyContinue)) {
+        if ($d.Name.EndsWith('.tmp') -or $d.Name -notmatch $pattern) { continue }
+        $v = $Matches[1]
+        if (-not $best -or (Compare-Version $v $best) -gt 0) { $best = $v }
+    }
+    return $best
+}
+
+function Save-Download($latest) {
+    if (-not (Test-Path $DownloadDir)) { New-Item -ItemType Directory -Path $DownloadDir | Out-Null }
+    $target = Join-Path $DownloadDir $latest.File
+    if (Test-Path $target) {
+        if ($latest.Sha256 -and (Get-FileHash $target -Algorithm SHA256).Hash -ne $latest.Sha256.ToUpper()) {
+            Remove-Item $target -Force
+        } else {
+            Write-Host "  Download vorhanden: $($latest.File)"
+            return $target
+        }
+    }
+    Write-Host "  Lade $($latest.Url)"
+    $part = "$target.part"
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source -L --fail --retry 3 --progress-bar -o $part $latest.Url
+        if ($LASTEXITCODE -ne 0) { throw "Download fehlgeschlagen (curl $LASTEXITCODE)." }
+    } else {
+        Invoke-WebRequest -Uri $latest.Url -OutFile $part -UseBasicParsing
+    }
+    if ($latest.Sha256) {
+        $hash = (Get-FileHash $part -Algorithm SHA256).Hash
+        if ($hash -ne $latest.Sha256.ToUpper()) { Remove-Item $part -Force; throw "SHA256 stimmt nicht für $($latest.File)." }
+        Write-Host '  SHA256 ok'
+    }
+    Move-Item $part $target -Force
+    return $target
+}
+
+function Expand-Package([string]$file, [string]$dest) {
+    $tmp = "$dest.tmp"
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    $ext = [IO.Path]::GetExtension($file).ToLower()
+    if ($ext -in '.zip', '.7z', '.gz', '.tgz', '.xz', '.tar') {
+        Write-Host "  Entpacke nach $dest"
+        & "$env:SystemRoot\System32\tar.exe" -xf $file -C $tmp
+        if ($LASTEXITCODE -ne 0) {
+            if ($ext -eq '.zip') { Expand-Archive -Path $file -DestinationPath $tmp -Force }
+            else { throw "Entpacken fehlgeschlagen (tar $LASTEXITCODE): $file" }
+        }
+    } else {
+        # einzelne Datei (z.B. portable .exe) einfach kopieren
+        Copy-Item $file $tmp
+    }
+    # genau ein Unterordner und keine Dateien -> eine Ebene hochziehen
+    $items = @(Get-ChildItem $tmp -Force)
+    if ($items.Count -eq 1 -and $items[0].PSIsContainer) {
+        Move-Item $items[0].FullName $dest
+        Remove-Item $tmp -Force
+    } else {
+        Move-Item $tmp $dest
+    }
+}
+
+function Set-Junction([string]$link, [string]$target) {
+    if (Test-Path $link) {
+        $item = Get-Item $link -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            [IO.Directory]::Delete($link)      # löscht nur den Link, nicht den Inhalt
+        } else {
+            Write-Warning "  $link ist ein echter Ordner, keine Junction - übersprungen."
+            return $false
+        }
+    }
+    New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+    return $true
+}
+
+function Set-Shortcut($app, [string]$baseDir) {
+    $exe = $null
+    if ($app.Exe) {
+        $direct = Join-Path $baseDir $app.Exe
+        if (Test-Path $direct) { $exe = $direct }
+        else {
+            $found = Get-ChildItem $baseDir -Recurse -Filter (Split-Path $app.Exe -Leaf) -File -ErrorAction SilentlyContinue |
+                Sort-Object { $_.FullName.Length } | Select-Object -First 1
+            if ($found) { $exe = $found.FullName }
+        }
+    }
+    if (-not $exe) { Write-Warning "  Keine Programmdatei '$($app.Exe)' gefunden, keine Verknüpfung."; return }
+    if (-not (Test-Path $StartMenu)) { New-Item -ItemType Directory -Path $StartMenu | Out-Null }
+    $lnk = Join-Path $StartMenu "$($app.Name).lnk"
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($lnk)
+    $sc.TargetPath = $exe
+    $sc.WorkingDirectory = Split-Path $exe
+    $sc.Description = "$($app.Name) (Portable, Setup-Apps)"
+    $sc.Save()
+    Write-Host "  Verknüpfung: $lnk"
+}
+
+function Install-App($app, $latest, $state) {
+    $folder = "$($app.Name)-$($latest.Version)"
+    $dest = Join-Path $AppDir $folder
+    Write-Host ""
+    Write-Host "== $($app.Name) $($latest.Version)" -ForegroundColor Cyan
+    if ($DryRun) { Write-Host "  [DryRun] würde $($latest.File) nach $dest installieren"; return }
+
+    if (-not (Test-Path $dest)) {
+        $file = Save-Download $latest
+        Expand-Package $file $dest
+    } else {
+        Write-Host "  Ordner existiert schon: $dest"
+    }
+
+    $link = Join-Path $AppDir $app.Name
+    $base = $dest
+    if (Set-Junction $link $dest) { $base = $link; Write-Host "  Junction: $link -> $folder" }
+    if (-not $NoShortcut) { Set-Shortcut $app $base }
+
+    $prev = $state[$app.Name]
+    $history = @()
+    if ($prev -and $prev.History) { $history = @($prev.History) }
+    if ($history -notcontains $folder) { $history += $folder }
+    $state[$app.Name] = [pscustomobject]@{
+        Version   = $latest.Version
+        Folder    = $folder
+        Tag       = $latest.Tag
+        Installed = (Get-Date).ToString('s')
+        History   = $history
+    }
+    Save-State $state
+    Write-Host "  fertig" -ForegroundColor Green
+}
+
+function Invoke-Prune($apps, $state) {
+    foreach ($app in $apps) {
+        $s = $state[$app.Name]
+        if (-not $s -or -not $s.History) { continue }
+        $hist = @($s.History)
+        $old = @($hist | Where-Object { $_ -ne $s.Folder })
+        $toRemove = @()
+        if ($old.Count -gt ($Keep - 1)) { $toRemove = $old[0..($old.Count - $Keep)] }
+        foreach ($f in $toRemove) {
+            $p = Join-Path $AppDir $f
+            if ($DryRun) { Write-Host "[DryRun] würde löschen: $p"; continue }
+            if (Test-Path $p) { Write-Host "Lösche alte Version: $p"; Remove-Item $p -Recurse -Force }
+            $hist = @($hist | Where-Object { $_ -ne $f })
+        }
+        if (-not $DryRun) { $s.History = $hist }
+    }
+    if (-not $DryRun) { Save-State $state }
+}
+
+# --- Status ------------------------------------------------------------------
+function Get-StatusRows($apps, $state) {
+    Write-Host "Prüfe $($apps.Count) Apps ..." -ForegroundColor DarkGray
+    $i = 0
+    foreach ($app in $apps) {
+        $i++
+        $latest = $null; $err = $null
+        try { $latest = Get-Latest $app } catch { $err = $_.Exception.Message }
+        $inst = Get-Installed $app $state
+        $status = if ($err) { 'FEHLER' }
+                  elseif (-not $inst) { 'fehlt' }
+                  else {
+                      switch (Compare-Version $inst $latest.Version) { -1 { 'Update' } 0 { 'aktuell' } 1 { 'neuer' } }
+                  }
+        [pscustomobject]@{
+            Nr          = $i
+            Name        = $app.Name
+            Installiert = $inst
+            Neueste     = if ($latest) { $latest.Version + $(if ($latest.Pre) { ' (pre)' } else { '' }) } else { $err }
+            Status      = $status
+            App         = $app
+            Latest      = $latest
+        }
+    }
+}
+
+function Write-StatusTable($rows, $marked) {
+    $color = @{ aktuell = 'Green'; Update = 'Yellow'; fehlt = 'Cyan'; neuer = 'Magenta'; FEHLER = 'Red' }
+    Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5}' -f '', 'Nr', 'Name', 'Installiert', 'Neueste', 'Status') -ForegroundColor DarkGray
+    foreach ($r in $rows) {
+        $box = if ($null -ne $marked) { if ($marked -contains $r.Nr) { '[x]' } else { '[ ]' } } else { '' }
+        $inst = if ($r.Installiert) { $r.Installiert } else { '-' }
+        if ($inst.Length -gt 27) { $inst = $inst.Substring(0, 24) + '...' }
+        $neu = [string]$r.Neueste
+        if ($neu.Length -gt 19) { $neu = $neu.Substring(0, 16) + '...' }
+        Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} ' -f $box, $r.Nr, $r.Name, $inst, $neu) -NoNewline
+        Write-Host $r.Status -ForegroundColor $color[$r.Status]
+    }
+}
+
+function Invoke-Install($rows, $state) {
+    $todo = @($rows | Where-Object { $_.Status -ne 'FEHLER' })
+    if ($todo.Count -eq 0) { Write-Host 'Nichts zu tun.'; return $true }
+    $failed = @()
+    foreach ($r in $todo) {
+        try { Install-App $r.App $r.Latest $state }
+        catch { Write-Host "  FEHLER bei $($r.Name): $($_.Exception.Message)" -ForegroundColor Red; $failed += $r.Name }
+    }
+    Write-Host ''
+    if ($failed) { Write-Host "Fehlgeschlagen: $($failed -join ', ')" -ForegroundColor Red; return $false }
+    Write-Host 'Alles erledigt.' -ForegroundColor Green
+    return $true
+}
+
+function Clear-Screen { try { Clear-Host } catch { Write-Host '' } }
+
+function Wait-Enter { [void](Read-Host 'Weiter mit Enter') }
+
+# Auswahl zum Ankreuzen: Nummern schalten um, i = installieren
+function Select-Apps($rows) {
+    $marked = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' } | ForEach-Object { $_.Nr })
+    while ($true) {
+        Clear-Screen
+        Write-Host 'Apps auswählen' -ForegroundColor Cyan
+        Write-Host ''
+        Write-StatusTable $rows $marked
+        Write-Host ''
+        Write-Host '  Nummer(n) = an/aus (z.B. 1 3)   a = alle   n = keine   u = nur Updates/fehlende'
+        Write-Host '  i = ausgewählte installieren    z = zurück'
+        $in = (Read-Host 'Eingabe').Trim().ToLower()
+        switch -Regex ($in) {
+            '^z$|^$' { return @() }
+            '^a$' { $marked = @($rows | ForEach-Object { $_.Nr }) }
+            '^n$' { $marked = @() }
+            '^u$' { $marked = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' } | ForEach-Object { $_.Nr }) }
+            '^i$' { return @($rows | Where-Object { $marked -contains $_.Nr }) }
+            default {
+                foreach ($n in ($in -split '[,; ]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })) {
+                    if ($marked -contains $n) { $marked = @($marked | Where-Object { $_ -ne $n }) } else { $marked += $n }
+                }
+            }
+        }
+    }
+}
+
+function Show-Menu($apps, $state) {
+    $rows = @(Get-StatusRows $apps $state)
+    while ($true) {
+        Clear-Screen
+        Write-Host '==========================================================' -ForegroundColor DarkCyan
+        Write-Host '  setup-apps  -  Portable Apps in ' -NoNewline; Write-Host $AppDir -ForegroundColor White
+        Write-Host "  Liste: $script:ListSource" -ForegroundColor DarkGray
+        if ($ListUrl) { Write-Host "  Online: $ListUrl" -ForegroundColor DarkGray }
+        Write-Host '==========================================================' -ForegroundColor DarkCyan
+        Write-Host ''
+        Write-StatusTable $rows $null
+        $nUpd = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' }).Count
+        Write-Host ''
+        Write-Host "  [1] Updates + fehlende installieren ($nUpd)"
+        Write-Host '  [2] Apps auswählen und installieren'
+        Write-Host '  [3] Alle installieren / neu verknüpfen'
+        Write-Host '  [4] Status neu prüfen'
+        Write-Host "  [5] Alte Versionen aufräumen (behalten: $Keep)"
+        Write-Host '  [6] Probelauf (DryRun): ' -NoNewline; if ($script:DryRun) { Write-Host 'AN' -ForegroundColor Yellow } else { Write-Host 'aus' }
+        Write-Host '  [7] Startmenü-Verknüpfungen: ' -NoNewline; if ($script:NoShortcut) { Write-Host 'aus' -ForegroundColor Yellow } else { Write-Host 'an' }
+        Write-Host '  [8] Eigene Apps (apps.local.csv) bearbeiten'
+        Write-Host "  [9] Ordner $AppDir öffnen"
+        Write-Host '  [e] Einrichtung ändern (Online-Liste, Zielordner)'
+        Write-Host '  [s] setup-apps selbst aktualisieren (git pull)'
+        Write-Host '  [q] Beenden'
+        Write-Host ''
+        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        $changed = $false
+        switch ($choice) {
+            '1' {
+                $sel = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' })
+                if ($sel.Count -eq 0) { Write-Host 'Alles aktuell.' -ForegroundColor Green }
+                else { [void](Invoke-Install $sel $state); $changed = $true }
+                Wait-Enter
+            }
+            '2' {
+                $sel = @(Select-Apps $rows)
+                if ($sel.Count -gt 0) { [void](Invoke-Install $sel $state); $changed = $true; Wait-Enter }
+            }
+            '3' {
+                if ((Read-Host 'Wirklich alle installieren? (j/n)').Trim().ToLower() -eq 'j') {
+                    [void](Invoke-Install $rows $state); $changed = $true; Wait-Enter
+                }
+            }
+            '4' { $rows = @(Get-StatusRows $apps $state) }
+            '5' {
+                $k = Read-Host "Wie viele Versionen je App behalten? (Enter = $Keep)"
+                if ($k -match '^\d+$' -and [int]$k -ge 1) { $script:Keep = [int]$k }
+                Invoke-Prune $apps $state
+                Wait-Enter
+            }
+            '6' { $script:DryRun = -not $script:DryRun }
+            '7' { $script:NoShortcut = -not $script:NoShortcut }
+            '8' {
+                if (-not (Test-Path $LocalList)) {
+                    $header = (Get-Content $RepoList -TotalCount 1 -ErrorAction SilentlyContinue)
+                    if (-not $header) { $header = 'Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description' }
+                    Set-Content -Path $LocalList -Value $header -Encoding UTF8
+                }
+                Start-Process notepad.exe -ArgumentList "`"$LocalList`"" -Wait
+                $apps = Import-AppList
+                $rows = @(Get-StatusRows $apps $state)
+            }
+            '9' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
+            'e' {
+                [void](Invoke-FirstStart (Read-Config))
+                Write-Host 'Bitte setup-apps neu starten, damit die Einstellungen greifen.' -ForegroundColor Yellow
+                Wait-Enter
+                return
+            }
+            's' { Invoke-SelfUpdate; Wait-Enter }
+            'q' { return }
+            ''  { }
+            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+        if ($changed -and -not $script:DryRun) { $rows = @(Get-StatusRows $apps $state) }
+    }
+}
+
+# --- Ablauf ------------------------------------------------------------------
+if ($SelfUpdate) { Invoke-SelfUpdate; return }
+
+$apps  = Import-AppList
+$state = Get-State
+
+if ($Prune) { Invoke-Prune $apps $state; return }
+
+# ohne Parameter -> Menü
+if ($Interactive) { Show-Menu $apps $state; return }
+
+Write-Host "Liste: $script:ListSource" -ForegroundColor DarkGray
+
+$rows = @(Get-StatusRows $apps $state)
+Write-StatusTable $rows $null
+Write-Host ''
+if ($List) { return }
+
+$selected = @()
+if ($Install) {
+    foreach ($n in $Install) {
+        $hit = $rows | Where-Object { $_.Name -eq $n }
+        if ($hit) { $selected += $hit } else { Write-Warning "Unbekannt: $n" }
+    }
+} elseif ($All) {
+    $selected = $rows
+} else {
+    $selected = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' })
+}
+
+if (-not (Invoke-Install $selected $state)) { exit 2 }

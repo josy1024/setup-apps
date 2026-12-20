@@ -1,0 +1,47 @@
+BeforeAll {
+    # nur die Versionsfunktionen aus dem Skript laden, ohne es auszuführen
+    $script = Join-Path $PSScriptRoot '..\Setup-Apps.ps1'
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
+    $ast.FindAll({
+        $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl'
+    }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+}
+
+Describe 'Compare-Version' {
+    It '<A> vs <B> = <Expected>' -ForEach @(
+        @{ A = '3.0.0-beta1';                B = '3.0.0-beta1';      Expected = 0 }
+        @{ A = '3.0.0-alpha15';              B = '3.0.0-beta1';      Expected = -1 }
+        @{ A = '3.0.0-beta1';                B = '3.0.0-beta2';      Expected = -1 }
+        @{ A = '3.0.0-beta9';                B = '3.0.0-beta10';     Expected = -1 }
+        @{ A = '3.0.0-rc1';                  B = '3.0.0';            Expected = -1 }
+        @{ A = '3.0.0-beta1';                B = '2.9.8';            Expected = 1 }
+        @{ A = '2.9.8';                      B = '2.9.10';           Expected = -1 }
+        @{ A = '1.1.4-Windows-x86_64-py311'; B = '26.3';             Expected = -1 }
+        @{ A = '26.3';                       B = '26.3.0';           Expected = 0 }
+        @{ A = '2021.01';                    B = '2026.11-RC1';      Expected = -1 }
+        @{ A = '2026.11-RC0';                B = '2026.11-RC1';      Expected = -1 }
+        @{ A = '2026.11-RC1';                B = '2026.11';          Expected = -1 }
+        @{ A = '0.5.1';                      B = '0.5.2';            Expected = -1 }
+        @{ A = '1.0.0+03d7f23';              B = '1.0.0';            Expected = 0 }
+        @{ A = '3.0.0-Beta1';                B = '3.0.0-beta1';      Expected = 0 }
+        @{ A = '1.0.0-alpha';                B = '1.0.0-alpha.1';    Expected = -1 }
+        @{ A = '1.0.0-alpha.1';              B = '1.0.0-alpha.beta'; Expected = -1 }
+        @{ A = '2026.12.09';                 B = '2026.12.16';       Expected = -1 }
+    ) {
+        Compare-Version $A $B | Should -Be $Expected
+        Compare-Version $B $A | Should -Be (-$Expected)
+    }
+}
+
+Describe 'Resolve-ListUrl' {
+    It '<In> -> <Out>' -ForEach @(
+        @{ In = 'josy1024/setup-apps'; Out = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv' }
+        @{ In = 'https://github.com/josy1024/setup-apps'; Out = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv' }
+        @{ In = 'https://github.com/josy1024/setup-apps.git'; Out = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv' }
+        @{ In = 'https://github.com/someone/lists/blob/dev/win/apps.csv'; Out = 'https://raw.githubusercontent.com/someone/lists/dev/win/apps.csv' }
+        @{ In = 'https://example.org/apps.csv'; Out = 'https://example.org/apps.csv' }
+    ) {
+        Resolve-ListUrl $In | Should -Be $Out
+    }
+}

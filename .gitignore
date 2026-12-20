@@ -1,0 +1,8 @@
+# local settings written on first start
+setup-apps.config.json
+
+# in case AppDir is set to the repo folder itself
+apps.local.csv
+apps.state.json
+_downloads/
+*.tmp/

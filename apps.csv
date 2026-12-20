@@ -1,0 +1,5 @@
+Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description
+FreeCAD,github,FreeCAD/FreeCAD,Windows-x86_64\.7z$,stable,,FreeCAD.exe,Parametric CAD (stable releases only; no weeklies)
+PrusaSlicer,github,prusa3d/PrusaSlicer,\.zip$,pre,^version_3\.,PrusaSlicer.exe,PrusaSlicer 3.x including alpha/beta
+audiosynth,github,josy1024/audiosynth,win-x64\.zip$,pre,,audiosynth.exe,Keyboard audio player (newest release)
+OpenSCAD,github,openscad/openscad,x86-64\.zip$,pre,,openscad.exe,OpenSCAD newest incl. RC (last stable is 2021.01)

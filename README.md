@@ -1,0 +1,166 @@
+# setup-apps
+
+Install and update portable apps from GitHub releases, no admin rights needed.
+Simple CSV list, text menu, PowerShell.
+
+- **User only:** refuses to run elevated. Everything lands in a folder you own plus your own Start menu.
+- **One list:** a CSV file, here in the repo, so every PC checks the same list online.
+- **Real version checks:** newest release from the GitHub Releases API, compared by SemVer
+  (`3.0.0-alpha15 < 3.0.0-beta1 < 3.0.0-rc1 < 3.0.0`).
+- **Verified downloads:** SHA256 from GitHub is checked when the release provides it.
+- **Side by side:** every version gets its own folder, a junction always points to the current one.
+
+The menu and messages are in German.
+
+## Quick start
+
+```powershell
+cd C:\Setup\app
+git clone https://github.com/josy1024/setup-apps.git
+.\setup-apps\Setup-Apps.cmd
+```
+
+Or double-click `Setup-Apps.cmd`. Without git: download the repo as ZIP and unpack it to `C:\Setup\app\setup-apps`.
+
+On the **first start** the menu asks two things and saves them to `setup-apps.config.json` next to the script (not committed):
+
+1. **Online app list:** `owner/repo`, a github.com link, a direct URL to a CSV, or `lokal`.
+   Enter keeps the default `josy1024/setup-apps` (this repo's `apps.csv`).
+2. **Target folder for the apps:** default is the parent of the repo folder (e.g. `C:\Setup\app`).
+
+Change it later with menu `[e]` or `-Configure`.
+
+## Folder layout
+
+```
+C:\Setup\app\
+├─ setup-apps\                 this repo (script, apps.csv, README)
+│  └─ setup-apps.config.json   your settings (git-ignored)
+├─ apps.local.csv              optional: your own extra apps, override by name
+├─ apps.state.json             what setup-apps installed (versions, history)
+├─ _downloads\                 downloaded archives (cache)
+├─ FreeCAD-26.3\               one folder per version
+├─ FreeCAD  ->  FreeCAD-26.3   junction to the current version
+└─ ...
+Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
+```
+
+## Menu
+
+```
+  [1] Updates + fehlende installieren      install missing and outdated apps
+  [2] Apps auswählen und installieren      tick apps ([x]) and install
+  [3] Alle installieren / neu verknüpfen   all apps, with confirmation
+  [4] Status neu prüfen                    query versions again
+  [5] Alte Versionen aufräumen             delete old versions, keep N
+  [6] Probelauf (DryRun)                   only show what would happen
+  [7] Startmenü-Verknüpfungen              on/off
+  [8] Eigene Apps (apps.local.csv)         edit your own list in Notepad
+  [9] Ordner öffnen                        open the target folder
+  [e] Einrichtung ändern                   online list, target folder
+  [s] setup-apps selbst aktualisieren      git pull of this repo
+  [q] Beenden
+```
+
+Status per app: `fehlt` (missing), `Update`, `aktuell` (current), `neuer` (installed is newer than the list's newest; left alone by updates).
+
+## Parameters
+
+| Parameter | Meaning |
+|---|---|
+| *(none)* | Interactive menu (first start: setup questions) |
+| `-List` | Show status, change nothing |
+| `-Update` | Install missing and outdated apps |
+| `-Install A,B` | Install these apps (also forces a downgrade if chosen) |
+| `-All` | Install all apps |
+| `-DryRun` | Only show what would happen |
+| `-Prune [-Keep 2]` | Delete old versions installed by setup-apps, keep N per app |
+| `-NoShortcut` | No Start menu shortcuts |
+| `-Repo owner/repo [-Branch main]` | Use `apps.csv` from another GitHub repo |
+| `-ListUrl <url>` | Use a CSV from any URL (github.com links are converted to raw) |
+| `-LocalOnly` | No online list: repo `apps.csv` + `apps.local.csv` only |
+| `-AppDir <path>` | Target folder for this run |
+| `-Configure` | Run the setup questions again |
+| `-SelfUpdate` | `git pull` this repo |
+| `-AllowAdmin` | Run elevated anyway (not recommended) |
+
+Parameters win over `setup-apps.config.json`, which wins over the defaults.
+
+```powershell
+.\Setup-Apps.ps1 -List
+.\Setup-Apps.ps1 -Update
+.\Setup-Apps.ps1 -Install FreeCAD,OpenSCAD -DryRun
+.\Setup-Apps.ps1 -Repo someone/their-apps -List
+.\Setup-Apps.ps1 -ListUrl https://example.org/my-apps.csv -List
+```
+
+Unattended, e.g. as a weekly scheduled task (as your user, not elevated):
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update
+```
+
+## Where the app list comes from
+
+1. **Online list:** `-ListUrl`/`-Repo`, else the config file, else this repo's `apps.csv`.
+2. **Fallback** if offline: `apps.csv` next to the script.
+3. **Your additions:** `<AppDir>\apps.local.csv`, merged on top; same `Name` overrides.
+
+Lines whose `Name` starts with `#` are ignored.
+
+## CSV format
+
+```csv
+Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description
+PrusaSlicer,github,prusa3d/PrusaSlicer,\.zip$,pre,^version_3\.,PrusaSlicer.exe,PrusaSlicer 3.x
+```
+
+| Column | Meaning |
+|---|---|
+| `Name` | Display name and folder prefix (`Name-Version`), junction and shortcut name |
+| `Type` | `github` (releases API) or `url` (fixed download URL, version taken from the file name) |
+| `Source` | `owner/repo`, or the download URL for `url` |
+| `AssetPattern` | Regex for the release file, e.g. `win-x64\.zip$` |
+| `Channel` | `stable` = no pre-releases, `pre` = newest including alpha/beta/RC |
+| `TagFilter` | Optional regex on the release tag, e.g. `^version_3\.` to stay on 3.x |
+| `Exe` | Program file for the shortcut; searched in subfolders if not found directly |
+| `Description` | Free text |
+
+Supported downloads: `.zip`, `.7z`, `.tar.*` (unpacked with Windows' built-in `tar`), or a single file such as a portable `.exe`.
+Installers (`setup.exe`, `.msi`) are not run on purpose: setup-apps stays portable and admin-free.
+
+### Adding an app
+
+1. Open the project's GitHub releases page and look at the file names of the Windows download.
+2. Write a regex that matches only that file (`AssetPattern`).
+3. Add a line to `apps.csv` (for everyone) or `apps.local.csv` (only this PC).
+4. Check with `-List`, then `-Install <Name> -DryRun`.
+
+## How the version check works
+
+1. `GET https://api.github.com/repos/<owner>/<repo>/releases` (newest first). Drafts are skipped,
+   pre-releases too on channel `stable`, `TagFilter` is applied. The first release with a file
+   matching `AssetPattern` wins.
+2. The version is the tag from its first digit on: `version_3.0.0-beta1` → `3.0.0-beta1`, `v0.5.1` → `0.5.1`.
+3. The installed version comes from `apps.state.json`; for apps installed by hand it is read
+   from folder names like `Name-1.2.3` or `Name_1.2.3` (highest wins).
+4. Compared with `Compare-Version` (SemVer rules, tolerant):
+   numbers numerically (`2.9.8 < 2.9.10`, `26.3 = 26.3.0`), a release beats its pre-releases,
+   `beta9 < beta10`, case-insensitive, build metadata after `+` ignored.
+
+The GitHub API allows 60 requests per hour without login. For many apps set a token:
+`$env:GITHUB_TOKEN = '<token>'` (no scopes needed for public repos).
+
+## Tests
+
+```powershell
+Invoke-Pester .\tests
+```
+
+Needs [Pester 5](https://pester.dev) (`Install-Module Pester -Scope CurrentUser`).
+
+## Requirements
+
+- Windows 10/11, PowerShell 7 (`pwsh`) or Windows PowerShell 5.1
+- `tar.exe` and `curl.exe` (built into Windows 10 1803+)
+- `git` only for cloning and `-SelfUpdate`
