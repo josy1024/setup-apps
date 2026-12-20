@@ -164,3 +164,7 @@ Needs [Pester 5](https://pester.dev) (`Install-Module Pester -Scope CurrentUser`
 - Windows 10/11, PowerShell 7 (`pwsh`) or Windows PowerShell 5.1
 - `tar.exe` and `curl.exe` (built into Windows 10 1803+)
 - `git` only for cloning and `-SelfUpdate`
+
+## License
+
+[MIT](LICENSE). The apps installed by setup-apps keep their own licenses.
