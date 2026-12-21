@@ -1,4 +1,4 @@
-﻿<#  setup-apps installieren, ohne Adminrechte, ohne git:
+<#  setup-apps installieren, ohne Adminrechte, ohne git:
       irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex
     Laedt das Paket-ZIP aus dem neuesten GitHub-Release (Fallback: main als ZIP),
     installiert nach C:\Setup\app\setup-apps, behaelt eine vorhandene
