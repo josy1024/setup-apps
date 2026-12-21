@@ -1,0 +1,43 @@
+name: Release package
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag, e.g. v1.0.0'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build setup-apps package ZIP
+        shell: pwsh
+        run: |
+          $tag = '${{ inputs.tag || github.ref_name }}'
+          $version = $tag -replace '^v', ''
+          $zip = "setup-apps-$version.zip"
+          Compress-Archive -Path Setup-Apps.ps1, Setup-Apps.cmd, install.ps1, apps.csv, README.md, LICENSE -DestinationPath $zip -Force
+          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Set-Content "$zip.sha256" -Encoding ascii
+          "ZIP=$zip" >> $env:GITHUB_ENV
+
+      - name: Create or update release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ inputs.tag || github.ref_name }}'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "setup-apps $tag" --notes "Package ZIP for installation and self-update. Easy installation: irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex"
+          }
+          gh release upload $tag $env:ZIP "$env:ZIP.sha256" --clobber
