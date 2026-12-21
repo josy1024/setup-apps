@@ -19,7 +19,15 @@
     1. Online-Liste: -ListUrl / -Repo, sonst aus setup-apps.config.json,
        sonst https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv
     2. Fällt online aus: apps.csv neben diesem Skript (Repo-Checkout)
+    2b. Eigene Weblisten (CustomLists in setup-apps.config.json, Menü [l] oder
+       -AddList <Link>): werden bei jedem Start zuerst aktualisiert und robust
+       in <AppDir>\_lists\ gecacht. Fällt der Abruf aus oder liefert er nichts
+       Gültiges, gilt die letzte gute Cache-Kopie; kaputte Zeilen werden
+       übersprungen, eine gute Kopie wird nie durch eine leere ersetzt.
     3. Eigene Ergänzungen: <AppDir>\apps.local.csv (gewinnt bei gleichem Namen)
+
+  Neue Software kommt per Menü [a] oder -Add <github-Link> dazu: Link einfügen,
+  portables Release-Asset auswählen, der Eintrag landet in apps.local.csv.
 
   Beim ersten Start im Menü fragt das Skript nach Online-Liste und Zielordner und
   speichert beides in setup-apps.config.json neben dem Skript (nicht im Repo).
@@ -50,6 +58,8 @@
   .\Setup-Apps.ps1 -Configure               # Einrichtung erneut
   .\Setup-Apps.ps1 -SelfUpdate              # Skript per git pull aktualisieren
   .\Setup-Apps.ps1 -Update -AllowElevated   # System-Updater-Task, erhöht, ohne Startmenü
+  .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
+  .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
 #>
 [CmdletBinding()]
 param(
@@ -68,6 +78,8 @@ param(
     [switch]$LocalOnly,
     [switch]$Configure,
     [switch]$SelfUpdate,
+    [string]$Add,
+    [string]$AddList,
     [Alias('AllowAdmin')][switch]$AllowElevated
 )
 
@@ -79,7 +91,7 @@ $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ConfigFile     = Join-Path $ScriptDir 'setup-apps.config.json'
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate)
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList)
 
 # --- nur als Benutzer --------------------------------------------------------
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -124,8 +136,12 @@ function Read-Config {
     return $null
 }
 
-function Save-Config([string]$appDir, [string]$listUrl) {
-    [pscustomobject]@{ AppDir = $appDir; ListUrl = $listUrl } |
+function Save-Config([string]$appDir, [string]$listUrl, $customLists) {
+    if ($null -eq $customLists) {
+        $old = Read-Config
+        $customLists = if ($old -and $old.PSObject.Properties['CustomLists']) { @($old.CustomLists) } else { @() }
+    }
+    [pscustomobject]@{ AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists) } |
         ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
     Write-Host "Gespeichert: $ConfigFile" -ForegroundColor DarkGray
 }
@@ -177,9 +193,16 @@ elseif ($ListUrl) { $ListUrl = Resolve-ListUrl $ListUrl $Branch }
 elseif ($config -and $config.PSObject.Properties['ListUrl']) { $ListUrl = $config.ListUrl }
 else { $ListUrl = $DefaultListUrl }
 if ($LocalOnly) { $ListUrl = '' }
+$script:CustomLists = @()
+if ($config -and $config.PSObject.Properties['CustomLists']) {
+    $script:CustomLists = @($config.CustomLists | Where-Object { $_ })
+}
+$script:CustomListInfo = @()
+$script:CustomRunCache = @{}
 
 if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir | Out-Null }
 $LocalList   = Join-Path $AppDir 'apps.local.csv'
+$ListCacheDir = Join-Path $AppDir '_lists'
 $StateFile   = Join-Path $AppDir 'apps.state.json'
 $DownloadDir = Join-Path $AppDir '_downloads'
 $StartMenu   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Portable Apps'
@@ -192,33 +215,174 @@ function Get-GitHubHeaders {
     return $h
 }
 
-function Add-CsvApps($apps, $rows) {
+function Add-CsvApps($apps, $rows, [string]$sourceLabel) {
     $n = 0
     foreach ($a in $rows) {
-        if ($a.Name -and -not $a.Name.StartsWith('#')) { $apps[$a.Name] = $a; $n++ }
+        if ($a.Name -and -not ([string]$a.Name).StartsWith('#')) {
+            if ($sourceLabel) { $a | Add-Member -NotePropertyName SourceList -NotePropertyValue $sourceLabel -Force }
+            $apps[$a.Name] = $a; $n++
+        }
     }
     return $n
+}
+
+# CSV-Text tolerant lesen: BOM, kaputte/leere Zeilen und fehlende optionale
+# Spalten werden repariert bzw. übersprungen statt den Lauf abzubrechen.
+function ConvertTo-AppRows([string]$text) {
+    if (-not $text -or -not $text.Trim()) { return @() }
+    $text = $text.TrimStart([char]0xFEFF)
+    try { $rows = @($text | ConvertFrom-Csv) } catch { return @() }
+    $out = @()
+    foreach ($r in $rows) {
+        if (-not $r.PSObject.Properties['Name'] -or -not ([string]$r.Name).Trim()) { continue }
+        if (([string]$r.Name).Trim().StartsWith('#')) { continue }
+        if (-not $r.PSObject.Properties['Source'] -or -not ([string]$r.Source).Trim()) { continue }
+        foreach ($col in 'Type','AssetPattern','Channel','TagFilter','Exe','Description') {
+            if (-not $r.PSObject.Properties[$col] -or $null -eq $r.$col) {
+                $r | Add-Member -NotePropertyName $col -NotePropertyValue '' -Force
+            }
+        }
+        if (-not ([string]$r.Type).Trim()) { $r.Type = 'github' }
+        if (-not ([string]$r.Channel).Trim()) { $r.Channel = 'stable' }
+        $r.Name = ([string]$r.Name).Trim()
+        $out += $r
+    }
+    return $out
+}
+
+function Get-ListCacheBase([string]$url) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($url)) | ForEach-Object { $_.ToString('x2') }) -join '' }
+    finally { $sha.Dispose() }
+    return (Join-Path $ListCacheDir ("custom-" + $hash.Substring(0, 16)))
+}
+
+# Letzte gute Kopie atomisch cachen (Temp-Datei + Move), nie halb geschrieben.
+function Save-ListCache([string]$url, [string]$text, [int]$count) {
+    try {
+        if (-not (Test-Path $ListCacheDir)) { New-Item -ItemType Directory -Path $ListCacheDir -Force | Out-Null }
+        $base = Get-ListCacheBase $url
+        $tmp = "$base.tmp-$PID"
+        Set-Content -Path $tmp -Value $text -Encoding UTF8 -NoNewline
+        Move-Item -Path $tmp -Destination "$base.csv" -Force
+        [pscustomobject]@{ Url = $url; Fetched = (Get-Date).ToString('o'); Count = $count } |
+            ConvertTo-Json | Set-Content -Path "$base.json" -Encoding UTF8
+    } catch { Write-Host "  Cache nicht schreibbar ($url): $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
+function Read-ListCache([string]$url) {
+    $base = Get-ListCacheBase $url
+    if (-not (Test-Path "$base.csv")) { return $null }
+    try { $rows = @(ConvertTo-AppRows (Get-Content "$base.csv" -Raw)) } catch { $rows = @() }
+    if ($rows.Count -eq 0) {
+        # kaputte Cache-Kopie verwerfen, nächste erfolgreiche Abfrage baut sie neu
+        Remove-Item "$base.csv", "$base.json" -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    $fetched = $null
+    try {
+        $meta = Get-Content "$base.json" -Raw | ConvertFrom-Json
+        if ($meta.Fetched) { $fetched = [datetime]$meta.Fetched }
+    } catch { }
+    if (-not $fetched) { $fetched = (Get-Item "$base.csv").LastWriteTime }
+    return [pscustomobject]@{ Rows = $rows; Fetched = $fetched }
+}
+
+# Eine eigene Webliste holen: frisch, sonst letzte gute Cache-Kopie, sonst leer.
+# Ein Abruf ohne gültige Apps ersetzt nie eine gute Kopie.
+function Get-CustomList([string]$url) {
+    if ($script:CustomRunCache.ContainsKey($url)) { return $script:CustomRunCache[$url] }
+    $result = $null
+    if (-not $LocalOnly) {
+        try {
+            $text = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10).Content
+            $rows = @(ConvertTo-AppRows $text)
+            if ($rows.Count -gt 0) {
+                Save-ListCache $url $text $rows.Count
+                $result = [pscustomobject]@{ Url = $url; Rows = $rows; FromCache = $false; Fetched = (Get-Date) }
+            }
+        } catch { }
+    }
+    if (-not $result) {
+        $cache = Read-ListCache $url
+        if ($cache) {
+            $result = [pscustomobject]@{ Url = $url; Rows = @($cache.Rows); FromCache = $true; Fetched = $cache.Fetched }
+        } else {
+            $result = [pscustomobject]@{ Url = $url; Rows = @(); FromCache = $false; Fetched = $null }
+        }
+    }
+    $script:CustomRunCache[$url] = $result
+    return $result
+}
+
+function Write-ListInfo {
+    Write-Host "Liste: $script:ListSource" -ForegroundColor DarkGray
+    if ($ListUrl) { Write-Host "  Online: $ListUrl" -ForegroundColor DarkGray }
+    foreach ($info in $script:CustomListInfo) {
+        $line = "  Custom: $($info.Url) ($($info.Rows.Count)"
+        if ($info.FromCache -and $info.Fetched) { $line += ", Cache $($info.Fetched.ToString('dd.MM. HH:mm'))" }
+        elseif ($info.Rows.Count -eq 0) { $line += ', nicht erreichbar, kein Cache' }
+        Write-Host ($line + ')') -ForegroundColor DarkGray
+    }
+}
+
+# Eigene Webliste aufnehmen (Menü [l] / -AddList): erst prüfen, dann speichern.
+function Add-CustomList([string]$value) {
+    $url = Resolve-ListUrl $value $Branch
+    if (-not $url) { Write-Host 'Kein Link angegeben.' -ForegroundColor Yellow; return $false }
+    if ($script:CustomLists -contains $url) {
+        Write-Host "Bereits aufgenommen: $url" -ForegroundColor Yellow; return $false
+    }
+    $info = Get-CustomList $url
+    if ($info.Rows.Count -eq 0) {
+        Write-Host "Nicht erreichbar oder keine gültigen Apps: $url (nicht aufgenommen)" -ForegroundColor Red
+        return $false
+    }
+    $script:CustomLists = @($script:CustomLists) + $url
+    $cfgUrl = if ($config -and $config.PSObject.Properties['ListUrl']) { $config.ListUrl } else { $ListUrl }
+    Save-Config $AppDir $cfgUrl $script:CustomLists
+    Write-Host "Eigene Webliste aufgenommen: $url ($($info.Rows.Count) Apps)" -ForegroundColor Green
+    return $true
 }
 
 function Import-AppList {
     $apps = [ordered]@{}
     $src = @()
+    # Eigene Weblisten zuerst aktualisieren (robust gecacht), dann Hauptliste.
+    $custom = @()
+    $script:CustomListInfo = @()
+    $i = 0
+    foreach ($url in $script:CustomLists) {
+        $i++
+        $info = Get-CustomList $url
+        $label = if ($i -eq 1) { 'custom' } else { "custom$i" }
+        $info | Add-Member -NotePropertyName Label -NotePropertyValue $label -Force
+        $custom += $info
+        $script:CustomListInfo += $info
+    }
     $online = $false
     if ($ListUrl) {
         try {
             $text = (Invoke-WebRequest -Uri $ListUrl -UseBasicParsing -TimeoutSec 15).Content
-            $n = Add-CsvApps $apps ($text | ConvertFrom-Csv)
+            $n = Add-CsvApps $apps @(ConvertTo-AppRows $text) 'online'
             if ($n -gt 0) { $online = $true; $src += "online ($n)" }
         } catch {
             Write-Host "Online-Liste nicht erreichbar: $ListUrl" -ForegroundColor Yellow
         }
     }
     if (-not $online -and (Test-Path $RepoList)) {
-        $n = Add-CsvApps $apps (Import-Csv $RepoList)
+        $n = Add-CsvApps $apps @(ConvertTo-AppRows (Get-Content $RepoList -Raw)) 'apps.csv'
         $src += "apps.csv ($n)"
     }
+    # Custom gewinnt gegen die Hauptliste, apps.local.csv gewinnt gegen alle.
+    foreach ($info in $custom) {
+        $n = Add-CsvApps $apps $info.Rows $info.Label
+        $part = "$($info.Label) ($n"
+        if ($info.FromCache -and $info.Fetched) { $part += ", Cache $($info.Fetched.ToString('dd.MM. HH:mm'))" }
+        $src += ($part + ')')
+    }
     if (Test-Path $LocalList) {
-        $n = Add-CsvApps $apps (Import-Csv $LocalList)
+        $n = Add-CsvApps $apps @(ConvertTo-AppRows (Get-Content $LocalList -Raw)) 'lokal'
         $src += "apps.local.csv ($n)"
     }
     if ($apps.Count -eq 0) { throw "Keine App-Liste gefunden (online: $ListUrl, $RepoList, $LocalList)." }
@@ -558,6 +722,7 @@ function Get-StatusRows($apps, $state) {
             Installiert = $inst
             Neueste     = if ($latest) { $latest.Version + $(if ($latest.Pre) { ' (pre)' } else { '' }) } else { $err }
             Status      = $status
+            Quelle      = if ($app.PSObject.Properties['SourceList']) { $app.SourceList } else { '' }
             App         = $app
             Latest      = $latest
         }
@@ -566,14 +731,14 @@ function Get-StatusRows($apps, $state) {
 
 function Write-StatusTable($rows, $marked) {
     $color = @{ aktuell = 'Green'; Update = 'Yellow'; fehlt = 'Cyan'; neuer = 'Magenta'; FEHLER = 'Red' }
-    Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5}' -f '', 'Nr', 'Name', 'Installiert', 'Neueste', 'Status') -ForegroundColor DarkGray
+    Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5,-9} {6}' -f '', 'Nr', 'Name', 'Installiert', 'Neueste', 'Liste', 'Status') -ForegroundColor DarkGray
     foreach ($r in $rows) {
         $box = if ($null -ne $marked) { if ($marked -contains $r.Nr) { '[x]' } else { '[ ]' } } else { '' }
         $inst = if ($r.Installiert) { $r.Installiert } else { '-' }
         if ($inst.Length -gt 27) { $inst = $inst.Substring(0, 24) + '...' }
         $neu = [string]$r.Neueste
         if ($neu.Length -gt 19) { $neu = $neu.Substring(0, 16) + '...' }
-        Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} ' -f $box, $r.Nr, $r.Name, $inst, $neu) -NoNewline
+        Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5,-9} ' -f $box, $r.Nr, $r.Name, $inst, $neu, $r.Quelle) -NoNewline
         Write-Host $r.Status -ForegroundColor $color[$r.Status]
     }
 }
@@ -623,14 +788,171 @@ function Select-Apps($rows) {
     }
 }
 
+
+# --- Neue Software per GitHub-Link aufnehmen ---------------------------------
+# github.com-Link, owner/repo oder Releases-Link -> owner/repo
+function Resolve-GitHubRepo([string]$value) {
+    if (-not $value) { return $null }
+    $value = $value.Trim()
+    if ($value -match '^([\w.-]+)/([\w.-]+)$') { return "$($Matches[1])/$($Matches[2])" }
+    if ($value -match '^https?://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/.*)?$') {
+        return "$($Matches[1])/$($Matches[2])"
+    }
+    return $null
+}
+
+# Portable Assets eines Releases, Windows/x64 zuerst, Installer/Checksums raus
+function Get-PortableAssets($assets) {
+    $ok = @($assets | Where-Object {
+        $_.name -match '\.(zip|7z|tar\.gz|tar\.xz|tgz|exe)$' -and
+        $_.name -notmatch '(?i)checksum|sha256|setup|installer|\binstall\b'
+    })
+    return @($ok | Sort-Object -Property @{ Expression = {
+        $score = 0
+        if ($_.name -match '(?i)win|windows') { $score += 4 }
+        if ($_.name -match '(?i)x64|amd64|x86_64') { $score += 2 }
+        if ($_.name -match '(?i)arm64|linux|macos|darwin|osx') { $score -= 4 }
+        -$score
+    } }, name)
+}
+
+# Asset-Dateiname -> Regex, die auch die nächste Version findet
+function ConvertTo-AssetPattern([string]$assetName, [string]$version) {
+    $name = $assetName
+    $ver = ($version -replace '^v', '')
+    if ($ver -and $name.Contains($ver)) {
+        $parts = $name.Split([string[]]@($ver), [StringSplitOptions]::None)
+        return (($parts | ForEach-Object { [regex]::Escape($_) }) -join '.*') + '$'
+    }
+    $pattern = [regex]::Escape($name)
+    $pattern = [regex]::Replace($pattern, '\d+(\\\.\d+)+', '.*', 1)
+    return $pattern + '$'
+}
+
+function Add-SoftwareInteractive([string]$link) {
+    if (-not $link) { $link = (Read-Host 'GitHub-Link einfügen (github.com/owner/repo)').Trim() }
+    $repo = Resolve-GitHubRepo $link
+    if (-not $repo) { Write-Host "Kein GitHub-Link erkannt: $link" -ForegroundColor Red; return $null }
+    Write-Host "Prüfe $repo ..." -ForegroundColor DarkGray
+    try {
+        $info = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo" -Headers (Get-GitHubHeaders)
+        $rels = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=30" -Headers (Get-GitHubHeaders) |
+            Where-Object { -not $_.draft })
+    } catch {
+        Write-Host "GitHub nicht erreichbar oder Repo unbekannt: $repo ($($_.Exception.Message))" -ForegroundColor Red
+        return $null
+    }
+    # Kandidaten: neuestes Stable-Release und neuestes Pre-Release mit portablen Assets
+    $choices = @()
+    foreach ($wantPre in $false, $true) {
+        foreach ($r in $rels) {
+            if ([bool]$r.prerelease -ne $wantPre) { continue }
+            $assets = @(Get-PortableAssets $r.assets)
+            if ($assets.Count -eq 0) { continue }
+            foreach ($a in $assets) {
+                $choices += [pscustomobject]@{
+                    Asset = $a; Tag = $r.tag_name
+                    Channel = if ($wantPre) { 'pre' } else { 'stable' }
+                }
+            }
+            break
+        }
+    }
+    if ($choices.Count -eq 0) {
+        Write-Host "Keine portablen Release-Assets (.zip/.7z/.tar/.exe) in $repo gefunden, nichts aufgenommen." -ForegroundColor Red
+        return $null
+    }
+    Write-Host ''
+    for ($i = 0; $i -lt $choices.Count; $i++) {
+        $c = $choices[$i]
+        Write-Host ("  [{0}] {1}  ({2}, {3})" -f ($i + 1), $c.Asset.name, $c.Tag, $c.Channel)
+    }
+    $pick = (Read-Host 'Asset wählen [Enter = 1]').Trim()
+    $idx = 0
+    if ($pick -match '^\d+$' -and [int]$pick -ge 1 -and [int]$pick -le $choices.Count) { $idx = [int]$pick - 1 }
+    elseif ($pick) { Write-Host 'Ungültige Auswahl, abgebrochen.' -ForegroundColor Yellow; return $null }
+    $choice = $choices[$idx]
+    $defaultName = ($repo -split '/')[1]
+    $name = (Read-Host "Name [Enter = $defaultName]").Trim()
+    if (-not $name) { $name = $defaultName }
+    $defaultExe = "$name.exe"
+    $exe = (Read-Host "Programmdatei [Enter = $defaultExe]").Trim()
+    if (-not $exe) { $exe = $defaultExe }
+    $row = [pscustomobject][ordered]@{
+        Name = $name; Type = 'github'; Source = $repo
+        AssetPattern = ConvertTo-AssetPattern $choice.Asset.name (ConvertTo-Version $choice.Tag)
+        Channel = $choice.Channel; TagFilter = ''; Exe = $exe
+        Description = [string]$info.description
+    }
+    Write-Host ''
+    Write-Host "  $($row.Name),github,$($row.Source),$($row.AssetPattern),$($row.Channel),,$($row.Exe),$($row.Description)"
+    if ((Read-Host "In apps.local.csv aufnehmen? (j/n)").Trim().ToLower() -ne 'j') {
+        Write-Host 'Abgebrochen, nichts geschrieben.' -ForegroundColor Yellow; return $null
+    }
+    $existing = @()
+    if (Test-Path $LocalList) { $existing = @(ConvertTo-AppRows (Get-Content $LocalList -Raw)) }
+    if ($existing | Where-Object { $_.Name -eq $name }) {
+        if ((Read-Host "$name steht schon in apps.local.csv. Ersetzen? (j/n)").Trim().ToLower() -ne 'j') {
+            Write-Host 'Abgebrochen, nichts geschrieben.' -ForegroundColor Yellow; return $null
+        }
+        $existing = @($existing | Where-Object { $_.Name -ne $name })
+    }
+    $all = @($existing | ForEach-Object {
+        [pscustomobject][ordered]@{
+            Name = $_.Name; Type = $_.Type; Source = $_.Source; AssetPattern = $_.AssetPattern
+            Channel = $_.Channel; TagFilter = $_.TagFilter; Exe = $_.Exe; Description = $_.Description
+        }
+    }) + $row
+    $all | Export-Csv -Path $LocalList -NoTypeInformation -Encoding UTF8
+    Write-Host "Aufgenommen: $name ($repo) in $LocalList" -ForegroundColor Green
+    return $row
+}
+
+# Eigene Weblisten verwalten (Menü [l])
+function Show-CustomLists {
+    while ($true) {
+        Clear-Screen
+        Write-Host 'Eigene Weblisten (applist.csv per Weblink)' -ForegroundColor Cyan
+        Write-Host ''
+        if ($script:CustomLists.Count -eq 0) { Write-Host '  (noch keine)' -ForegroundColor DarkGray }
+        for ($i = 0; $i -lt $script:CustomLists.Count; $i++) {
+            $info = $script:CustomListInfo | Where-Object { $_.Url -eq $script:CustomLists[$i] } | Select-Object -First 1
+            $extra = ''
+            if ($info) {
+                $extra = " ($($info.Rows.Count) Apps"
+                if ($info.FromCache -and $info.Fetched) { $extra += ", Cache $($info.Fetched.ToString('dd.MM. HH:mm'))" }
+                $extra += ')'
+            }
+            Write-Host "  [$($i + 1)] $($script:CustomLists[$i])$extra"
+        }
+        Write-Host ''
+        Write-Host '  Weblink einfügen = Liste hinzufügen   -Nummer = entfernen   Enter = zurück'
+        $in = (Read-Host 'Eingabe').Trim()
+        if (-not $in) { return }
+        if ($in -match '^-(\d+)$') {
+            $n = [int]$Matches[1]
+            if ($n -ge 1 -and $n -le $script:CustomLists.Count) {
+                $gone = $script:CustomLists[$n - 1]
+                $script:CustomLists = @($script:CustomLists | Where-Object { $_ -ne $gone })
+                $cfgUrl = if ($config -and $config.PSObject.Properties['ListUrl']) { $config.ListUrl } else { $ListUrl }
+                Save-Config $AppDir $cfgUrl $script:CustomLists
+                Write-Host "Entfernt: $gone" -ForegroundColor Yellow
+            }
+            Wait-Enter
+        } else {
+            [void](Add-CustomList $in)
+            Wait-Enter
+        }
+    }
+}
+
 function Show-Menu($apps, $state) {
     $rows = @(Get-StatusRows $apps $state)
     while ($true) {
         Clear-Screen
         Write-Host '==========================================================' -ForegroundColor DarkCyan
         Write-Host '  setup-apps  -  Portable Apps in ' -NoNewline; Write-Host $AppDir -ForegroundColor White
-        Write-Host "  Liste: $script:ListSource" -ForegroundColor DarkGray
-        if ($ListUrl) { Write-Host "  Online: $ListUrl" -ForegroundColor DarkGray }
+        Write-ListInfo
         Write-Host '==========================================================' -ForegroundColor DarkCyan
         Write-Host ''
         Write-StatusTable $rows $null
@@ -644,6 +966,8 @@ function Show-Menu($apps, $state) {
         Write-Host '  [6] Probelauf (DryRun): ' -NoNewline; if ($script:DryRun) { Write-Host 'AN' -ForegroundColor Yellow } else { Write-Host 'aus' }
         Write-Host '  [7] Startmenü-Verknüpfungen: ' -NoNewline; if ($script:NoShortcut) { Write-Host 'aus' -ForegroundColor Yellow } else { Write-Host 'an' }
         Write-Host '  [8] Eigene Apps (apps.local.csv) bearbeiten'
+        Write-Host '  [a] Neue Software hinzufügen (GitHub-Link einfügen)'
+        Write-Host "  [l] Eigene Weblisten verwalten ($($script:CustomLists.Count))"
         Write-Host "  [9] Ordner $AppDir öffnen"
         Write-Host '  [e] Einrichtung ändern (Online-Liste, Zielordner)'
         Write-Host '  [s] setup-apps selbst aktualisieren (git pull)'
@@ -686,6 +1010,23 @@ function Show-Menu($apps, $state) {
                 $apps = Import-AppList
                 $rows = @(Get-StatusRows $apps $state)
             }
+            'a' {
+                $added = Add-SoftwareInteractive ''
+                if ($added) {
+                    $apps = Import-AppList
+                    $rows = @(Get-StatusRows $apps $state)
+                    $sel = @($rows | Where-Object { $_.Name -eq $added.Name })
+                    if ($sel.Count -gt 0 -and (Read-Host "$($added.Name) jetzt installieren? (j/n)").Trim().ToLower() -eq 'j') {
+                        [void](Invoke-Install $sel $state); $changed = $true
+                    }
+                }
+                Wait-Enter
+            }
+            'l' {
+                Show-CustomLists
+                $apps = Import-AppList
+                $rows = @(Get-StatusRows $apps $state)
+            }
             '9' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
             'e' {
                 [void](Invoke-FirstStart (Read-Config))
@@ -704,6 +1045,7 @@ function Show-Menu($apps, $state) {
 
 # --- Ablauf ------------------------------------------------------------------
 if ($SelfUpdate) { Invoke-SelfUpdate; return }
+if ($AddList) { [void](Add-CustomList $AddList) }
 
 $apps  = Import-AppList
 $state = Get-State
@@ -716,12 +1058,29 @@ if ($Prune) { Invoke-Prune $apps $state; return }
 # ohne Parameter -> Menü
 if ($Interactive) { Show-Menu $apps $state; return }
 
-Write-Host "Liste: $script:ListSource" -ForegroundColor DarkGray
+Write-ListInfo
+
+if ($Add) {
+    if ($script:Elevated) { Write-Host '-Add braucht Rückfragen und läuft nur als normaler Benutzer.' -ForegroundColor Red; exit 1 }
+    $added = Add-SoftwareInteractive $Add
+    if (-not $added) { exit 2 }
+    $apps = Import-AppList
+    Write-ListInfo
+    $rows = @(Get-StatusRows $apps $state)
+    Write-StatusTable $rows $null
+    $sel = @($rows | Where-Object { $_.Name -eq $added.Name })
+    if ($sel.Count -gt 0 -and (Read-Host "$($added.Name) jetzt installieren? (j/n)").Trim().ToLower() -eq 'j') {
+        if (-not (Invoke-Install $sel $state)) { exit 2 }
+    }
+    return
+}
 
 $rows = @(Get-StatusRows $apps $state)
 Write-StatusTable $rows $null
 Write-Host ''
 if ($List) { return }
+# -AddList allein nimmt nur die Liste auf und zeigt den Status, installiert nichts
+if ($AddList -and -not ($Update -or $All -or $Install)) { return }
 
 $selected = @()
 if ($Install) {

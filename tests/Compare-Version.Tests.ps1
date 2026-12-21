@@ -4,7 +4,8 @@ BeforeAll {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed'
+        $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -80,5 +81,61 @@ Describe 'Parameter -AllowElevated' {
         }, $true)
         $fn.Count | Should -Be 1
         $fn[0].Extent.Text | Should -Match 'Setup-Apps Script\.lnk'
+    }
+}
+
+Describe 'Resolve-GitHubRepo' {
+    It '<In> -> <Out>' -ForEach @(
+        @{ In = 'owner/repo'; Out = 'owner/repo' }
+        @{ In = 'https://github.com/owner/repo'; Out = 'owner/repo' }
+        @{ In = 'https://github.com/owner/repo.git'; Out = 'owner/repo' }
+        @{ In = 'https://github.com/owner/repo/releases'; Out = 'owner/repo' }
+        @{ In = 'https://github.com/owner/repo/releases/tag/v1.2.3'; Out = 'owner/repo' }
+    ) {
+        Resolve-GitHubRepo $In | Should -Be $Out
+    }
+    It 'kein GitHub-Link -> null' {
+        Resolve-GitHubRepo 'https://example.org/apps.csv' | Should -BeNullOrEmpty
+        Resolve-GitHubRepo '' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-PortableAssets' {
+    It 'portable Windows-Assets zuerst, Installer und Checksums raus' {
+        $assets = @(
+            [pscustomobject]@{ name = 'app-1.0-linux-x64.tar.gz' }
+            [pscustomobject]@{ name = 'app-1.0-setup.exe' }
+            [pscustomobject]@{ name = 'checksums.txt' }
+            [pscustomobject]@{ name = 'app-1.0-win-x64.zip' }
+            [pscustomobject]@{ name = 'app-1.0.msi' }
+        )
+        $ok = @(Get-PortableAssets $assets)
+        $ok.Count | Should -Be 2
+        $ok[0].name | Should -Be 'app-1.0-win-x64.zip'
+    }
+}
+
+Describe 'ConvertTo-AssetPattern' {
+    It 'Version im Dateinamen wird zu .*' {
+        ConvertTo-AssetPattern 'audiosynth-0.5.1-win-x64.zip' '0.5.1' | Should -Be 'audiosynth-.*-win-x64\.zip$'
+        'audiosynth-0.6.0-win-x64.zip' -match (ConvertTo-AssetPattern 'audiosynth-0.5.1-win-x64.zip' '0.5.1') | Should -BeTrue
+    }
+    It 'ohne Versionstreffer wird die erste Versionsnummer verallgemeinert' {
+        ConvertTo-AssetPattern 'FreeCAD_1.0.0-Windows-x86_64.7z' '26.3' | Should -Be 'FreeCAD_.*-Windows-x86_64\.7z$'
+    }
+}
+
+Describe 'ConvertTo-AppRows' {
+    It 'kaputte Zeilen überspringen, fehlende Spalten reparieren' {
+        $csv = "Name,Source`nGood,owner/repo`n,owner/ohne-name`n#Kommentar,owner/x`nOhneSource,`n"
+        $rows = @(ConvertTo-AppRows $csv)
+        $rows.Count | Should -Be 1
+        $rows[0].Name | Should -Be 'Good'
+        $rows[0].Type | Should -Be 'github'
+        $rows[0].Channel | Should -Be 'stable'
+    }
+    It 'leer oder Muell -> keine Apps (Cache bleibt gueltig)' {
+        @(ConvertTo-AppRows '').Count | Should -Be 0
+        @(ConvertTo-AppRows '<html>404</html>').Count | Should -Be 0
     }
 }

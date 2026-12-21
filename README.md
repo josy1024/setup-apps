@@ -41,6 +41,7 @@ C:\Setup\app\
 ├─ apps.local.csv              optional: your own extra apps, override by name
 ├─ apps.state.json             what setup-apps installed (versions, history)
 ├─ _downloads\                 downloaded archives (cache)
+├─ _lists\                     last-good cache of your custom web lists
 ├─ FreeCAD-26.3\               one folder per version
 ├─ FreeCAD  ->  FreeCAD-26.3   junction to the current version
 └─ ...
@@ -59,13 +60,15 @@ Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
   [6] Probelauf (DryRun)                   only show what would happen
   [7] Startmenü-Verknüpfungen              on/off
   [8] Eigene Apps (apps.local.csv)         edit your own list in Notepad
+  [a] Neue Software hinzufügen             paste a GitHub link, pick the asset
+  [l] Eigene Weblisten verwalten           custom app lists by weblink
   [9] Ordner öffnen                        open the target folder
   [e] Einrichtung ändern                   online list, target folder
   [s] setup-apps selbst aktualisieren      git pull of this repo
   [q] Beenden
 ```
 
-Status per app: `fehlt` (missing), `Update`, `aktuell` (current), `neuer` (installed is newer than the list's newest; left alone by updates).
+The `Liste` column shows which list an app came from (`online`, `custom`, `lokal`). Status per app: `fehlt` (missing), `Update`, `aktuell` (current), `neuer` (installed is newer than the list's newest; left alone by updates).
 
 ## Parameters
 
@@ -81,7 +84,9 @@ Status per app: `fehlt` (missing), `Update`, `aktuell` (current), `neuer` (insta
 | `-NoShortcut` | No Start menu shortcuts (also no Setup-Apps Script entry) |
 | `-Repo owner/repo [-Branch main]` | Use `apps.csv` from another GitHub repo |
 | `-ListUrl <url>` | Use a CSV from any URL (github.com links are converted to raw) |
-| `-LocalOnly` | No online list: repo `apps.csv` + `apps.local.csv` only |
+| `-LocalOnly` | No online list: repo `apps.csv` + `apps.local.csv` only (custom lists from cache) |
+| `-Add <github-link>` | Add software by pasting a GitHub link, pick the portable asset, entry goes to `apps.local.csv` |
+| `-AddList <link>` | Add a custom app list by weblink (CSV URL, `owner/repo` or github.com link), stored in the config |
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
 | `-SelfUpdate` | `git pull` this repo |
@@ -95,6 +100,8 @@ Parameters win over `setup-apps.config.json`, which wins over the defaults.
 .\Setup-Apps.ps1 -Install FreeCAD,OpenSCAD -DryRun
 .\Setup-Apps.ps1 -Repo someone/their-apps -List
 .\Setup-Apps.ps1 -ListUrl https://example.org/my-apps.csv -List
+.\Setup-Apps.ps1 -Add https://github.com/owner/repo
+.\Setup-Apps.ps1 -AddList https://example.org/team-apps.csv
 ```
 
 Unattended, e.g. as a weekly scheduled task (as your user, not elevated):
@@ -113,9 +120,15 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps
 
 ## Where the app list comes from
 
-1. **Online list:** `-ListUrl`/`-Repo`, else the config file, else this repo's `apps.csv`.
-2. **Fallback** if offline: `apps.csv` next to the script.
-3. **Your additions:** `<AppDir>\apps.local.csv`, merged on top; same `Name` overrides.
+1. **Custom web lists first:** lists added via menu `[l]` or `-AddList` are refreshed
+   before everything else on every run and cached robustly in `<AppDir>\_lists\`
+   (atomic write, last good copy). If a fetch fails or returns nothing valid, the
+   cached copy is used and shown as such; broken rows are skipped and a good cache
+   is never overwritten by an empty one. A corrupt cache is discarded and rebuilt.
+2. **Online list:** `-ListUrl`/`-Repo`, else the config file, else this repo's `apps.csv`.
+3. **Fallback** if offline: `apps.csv` next to the script.
+4. **Merge order:** online list, then custom web lists, then
+   `<AppDir>\apps.local.csv` on top; same `Name` overrides.
 
 Lines whose `Name` starts with `#` are ignored.
 
