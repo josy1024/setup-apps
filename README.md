@@ -3,7 +3,9 @@
 Install and update portable apps from GitHub releases, no admin rights needed.
 Simple CSV list, text menu, PowerShell.
 
-- **User only:** refuses to run elevated. Everything lands in a folder you own plus your own Start menu.
+- **User only:** refuses to run elevated unless you pass `-AllowElevated` (for a system
+  updater task). Everything lands in a folder you own plus your own Start menu, including
+  a **Setup-Apps Script** entry for the script itself.
 - **One list:** a CSV file, here in the repo, so every PC checks the same list online.
 - **Real version checks:** newest release from the GitHub Releases API, compared by SemVer
   (`3.0.0-alpha15 < 3.0.0-beta1 < 3.0.0-rc1 < 3.0.0`).
@@ -43,6 +45,7 @@ C:\Setup\app\
 ├─ FreeCAD  ->  FreeCAD-26.3   junction to the current version
 └─ ...
 Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
+            Programs\Portable Apps\Setup-Apps Script.lnk  (opens this script's menu)
 ```
 
 ## Menu
@@ -75,14 +78,14 @@ Status per app: `fehlt` (missing), `Update`, `aktuell` (current), `neuer` (insta
 | `-All` | Install all apps |
 | `-DryRun` | Only show what would happen |
 | `-Prune [-Keep 2]` | Delete old versions installed by setup-apps, keep N per app |
-| `-NoShortcut` | No Start menu shortcuts |
+| `-NoShortcut` | No Start menu shortcuts (also no Setup-Apps Script entry) |
 | `-Repo owner/repo [-Branch main]` | Use `apps.csv` from another GitHub repo |
 | `-ListUrl <url>` | Use a CSV from any URL (github.com links are converted to raw) |
 | `-LocalOnly` | No online list: repo `apps.csv` + `apps.local.csv` only |
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
 | `-SelfUpdate` | `git pull` this repo |
-| `-AllowAdmin` | Run elevated anyway (not recommended) |
+| `-AllowElevated` | Allow running elevated, for integration in a system updater task (alias `-AllowAdmin`). Elevated runs create no Start menu shortcuts, they would land in the elevated account's profile; the Setup-Apps Script entry appears on the next normal run |
 
 Parameters win over `setup-apps.config.json`, which wins over the defaults.
 
@@ -98,6 +101,14 @@ Unattended, e.g. as a weekly scheduled task (as your user, not elevated):
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update
+```
+
+Or integrated in an elevated system updater task (e.g. RelaxedIT.Update.Task), which
+already runs with admin rights — `-AllowElevated` lets setup-apps run there too, without
+touching the elevated account's Start menu and without first-start questions:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update -AllowElevated
 ```
 
 ## Where the app list comes from
