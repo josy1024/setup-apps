@@ -91,7 +91,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList -or $Help)
 
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
@@ -1350,14 +1350,98 @@ function Invoke-MenuConfigure {
     $script:MenuExit = $true
 }
 
+# --- Cursor-Menü: Pfeile hoch/runter, graue Auswahlzeile ---------------------
+$script:MenuSelection = @{}
+
+function Move-MenuSelection([int]$index, [int]$count, [int]$delta) {
+    if ($count -le 0) { return 0 }
+    return (($index + $delta) % $count + $count) % $count
+}
+
+function New-MenuItem([string]$key, [string]$label, [string]$suffix = '', [string]$keyColor = 'Nav', [string]$labelColor = 'Text', [string]$suffixColor = 'Muted') {
+    return @{ Key = $key; Label = $label; Suffix = $suffix; KeyColor = $keyColor; LabelColor = $labelColor; SuffixColor = $suffixColor }
+}
+
+function Write-CursorMenuItems($items, [int]$selected) {
+    $width = 78
+    try { $width = [Math]::Min(78, [Console]::WindowWidth - 1) } catch { }
+    if ($width -lt 20) { $width = 20 }
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $item = $items[$i]
+        $marker = if ($i -eq $selected) { '> ' } else { '  ' }
+        $plain = "$marker[$($item.Key)] $($item.Label)$($item.Suffix)"
+        $pad = ' ' * [Math]::Max(0, $width - $plain.Length)
+        if ($i -eq $selected -and -not $script:NoColor) {
+            Write-Host $marker -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
+            Write-Host "[$($item.Key)] " -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
+            Write-Host "$($item.Label)$($item.Suffix)$pad" -ForegroundColor White -BackgroundColor DarkGray
+        } else {
+            Show-SafeColorText -Segments @(
+                @{ Text = "$marker[$($item.Key)] "; Color = $item.KeyColor }
+                @{ Text = $item.Label; Color = $item.LabelColor }
+                @{ Text = "$($item.Suffix)$pad"; Color = $item.SuffixColor }
+            )
+        }
+    }
+    Show-SafeColorText '  Pfeile hoch/runter, Enter = wählen, Esc = zurück, Hotkeys gehen direkt' -Color Muted
+}
+
+# Gibt den gewählten Key zurück. Fallback auf Texteingabe, wenn keine
+# interaktive Konsole da ist (umgeleitet, NO_COLOR, ReadKey geht nicht).
+function Invoke-CursorMenu([string]$name, $items) {
+    $items = @($items)
+    if ($script:NoColor -or [Console]::IsInputRedirected) {
+        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
+        Write-Host ''
+        return (Read-MenuChoice)
+    }
+    $selected = 0
+    if ($script:MenuSelection.ContainsKey($name)) {
+        $selected = [Math]::Min([int]$script:MenuSelection[$name], $items.Count - 1)
+    }
+    $startRow = $null
+    try { $startRow = [Console]::CursorTop } catch { }
+    try {
+        try { [Console]::CursorVisible = $false } catch { }
+        while ($true) {
+            if ($null -ne $startRow) {
+                try { [Console]::SetCursorPosition(0, $startRow) } catch { $startRow = $null }
+            }
+            Write-CursorMenuItems $items $selected
+            $key = [Console]::ReadKey($true)
+            switch ($key.Key) {
+                'UpArrow'   { $selected = Move-MenuSelection $selected $items.Count -1 }
+                'DownArrow' { $selected = Move-MenuSelection $selected $items.Count 1 }
+                'Enter'     { $script:MenuSelection[$name] = $selected; return $items[$selected].Key }
+                'Escape'    { $script:MenuSelection[$name] = $selected; return 'z' }
+                default {
+                    $ch = ([string]$key.KeyChar).ToLower()
+                    if ($ch -eq 'k') { $selected = Move-MenuSelection $selected $items.Count -1 }
+                    elseif ($ch -eq 'j') { $selected = Move-MenuSelection $selected $items.Count 1 }
+                    elseif ($ch -match '^[a-z0-9]$') {
+                        $script:MenuSelection[$name] = $selected
+                        return $ch
+                    }
+                }
+            }
+        }
+    } catch {
+        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
+        Write-Host ''
+        return (Read-MenuChoice)
+    } finally {
+        try { [Console]::CursorVisible = $true } catch { }
+    }
+}
+
 function Show-AppsMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Apps installieren'
-        Write-MenuItem '1' 'Apps auswählen und installieren'
-        Write-MenuItem '2' 'Alle installieren / neu verknüpfen'
-        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
-        Write-Host ''
-        $choice = Read-MenuChoice
+        $choice = Invoke-CursorMenu 'Apps' @(
+            (New-MenuItem '1' 'Apps auswählen und installieren')
+            (New-MenuItem '2' 'Alle installieren / neu verknüpfen')
+            (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
+        )
         switch ($choice) {
             '1' { Invoke-MenuInstall @(Select-Apps $script:MenuRows) }
             '2' {
@@ -1374,13 +1458,13 @@ function Show-AppsMenu {
 function Show-SoftwareMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Software & Listen'
-        Write-MenuItem '1' 'Neue Software hinzufügen' ' (GitHub-Link einfügen)'
-        Write-MenuItem '2' 'Eigene Weblisten verwalten' " ($($script:CustomLists.Count))"
-        Write-MenuItem '3' 'Eigene Apps bearbeiten' ' (apps.local.csv)'
-        Write-MenuItem '4' 'Online-Liste / Einrichtung ändern'
-        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
-        Write-Host ''
-        $choice = Read-MenuChoice
+        $choice = Invoke-CursorMenu 'Software' @(
+            (New-MenuItem '1' 'Neue Software hinzufügen' ' (GitHub-Link einfügen)')
+            (New-MenuItem '2' 'Eigene Weblisten verwalten' " ($($script:CustomLists.Count))")
+            (New-MenuItem '3' 'Eigene Apps bearbeiten' ' (apps.local.csv)')
+            (New-MenuItem '4' 'Online-Liste / Einrichtung ändern')
+            (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
+        )
         switch ($choice) {
             '1' { Invoke-MenuAddSoftware }
             '2' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
@@ -1395,13 +1479,15 @@ function Show-SoftwareMenu {
 function Show-SettingsMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Einstellungen'
-        if ($script:DryRun) { Write-MenuItem '1' 'Probelauf (DryRun): ' 'AN' 'Nav' 'Text' 'Action' } else { Write-MenuItem '1' 'Probelauf (DryRun): ' 'aus' 'Nav' 'Text' 'Muted' }
-        if ($script:NoShortcut) { Write-MenuItem '2' 'Startmenü-Verknüpfungen: ' 'aus' 'Nav' 'Text' 'Action' } else { Write-MenuItem '2' 'Startmenü-Verknüpfungen: ' 'an' 'Nav' 'Text' 'Ok' }
-        Write-MenuItem '3' 'Versionen je App behalten: ' "$Keep" -suffixColor Text
-        Write-MenuItem '4' 'Zielordner / Einrichtung ändern'
-        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
-        Write-Host ''
-        $choice = Read-MenuChoice
+        $dry = if ($script:DryRun) { New-MenuItem '1' 'Probelauf (DryRun): ' 'AN' 'Nav' 'Text' 'Action' } else { New-MenuItem '1' 'Probelauf (DryRun): ' 'aus' 'Nav' 'Text' 'Muted' }
+        $lnk = if ($script:NoShortcut) { New-MenuItem '2' 'Startmenü-Verknüpfungen: ' 'aus' 'Nav' 'Text' 'Action' } else { New-MenuItem '2' 'Startmenü-Verknüpfungen: ' 'an' 'Nav' 'Text' 'Ok' }
+        $choice = Invoke-CursorMenu 'Einstellungen' @(
+            $dry
+            $lnk
+            (New-MenuItem '3' 'Versionen je App behalten: ' "$Keep" 'Nav' 'Text' 'Text')
+            (New-MenuItem '4' 'Zielordner / Einrichtung ändern')
+            (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
+        )
         switch ($choice) {
             '1' { $script:DryRun = -not $script:DryRun }
             '2' { $script:NoShortcut = -not $script:NoShortcut; if (-not $script:NoShortcut) { Set-ScriptShortcut } }
@@ -1419,14 +1505,15 @@ function Show-SettingsMenu {
 function Show-MaintenanceMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Wartung'
-        Write-MenuItem '1' 'Alte Versionen aufräumen' " (behalten: $Keep)"
-        if ($script:SelfStaged) { Write-MenuItem '2' 'setup-apps-Update anwenden + neu starten' " ($($script:SelfStaged.Version))" 'Action' 'Text' 'Action' }
-        elseif ($script:SelfJob) { Write-MenuItem '2' 'setup-apps-Update lädt im Hintergrund' ' ...' 'Nav' 'Muted' 'Muted' }
-        else { Write-MenuItem '2' 'setup-apps selbst aktualisieren' ' (Release-Paket, Hintergrund)' }
-        Write-MenuItem '3' 'Ordner öffnen' " $AppDir"
-        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
-        Write-Host ''
-        $choice = Read-MenuChoice
+        $self = if ($script:SelfStaged) { New-MenuItem '2' 'setup-apps-Update anwenden + neu starten' " ($($script:SelfStaged.Version))" 'Action' 'Text' 'Action' }
+                elseif ($script:SelfJob) { New-MenuItem '2' 'setup-apps-Update lädt im Hintergrund' ' ...' 'Nav' 'Muted' 'Muted' }
+                else { New-MenuItem '2' 'setup-apps selbst aktualisieren' ' (Release-Paket, Hintergrund)' }
+        $choice = Invoke-CursorMenu 'Wartung' @(
+            (New-MenuItem '1' 'Alte Versionen aufräumen' " (behalten: $Keep)")
+            $self
+            (New-MenuItem '3' 'Ordner öffnen' " $AppDir")
+            (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
+        )
         switch ($choice) {
             '1' { Invoke-Prune $script:MenuApps $script:MenuState; Wait-Enter }
             '2' {
@@ -1453,16 +1540,17 @@ function Show-Menu($apps, $state) {
     while (-not $script:MenuExit) {
         Write-MenuHeader ''
         $nUpd = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' }).Count
-        if ($nUpd -gt 0) { Write-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Action' 'Text' 'Action' }
-        else { Write-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Muted' 'Muted' 'Muted' }
-        Write-MenuItem '2' 'Apps installieren' ' >'
-        Write-MenuItem '3' 'Software & Listen' ' >'
-        Write-MenuItem '4' 'Status neu prüfen'
-        Write-MenuItem '5' 'Einstellungen' ' >'
-        Write-MenuItem '6' 'Wartung' ' >'
-        Write-MenuItem 'q' 'Beenden' '' 'Muted' 'Muted'
-        Write-Host ''
-        $choice = Read-MenuChoice
+        $upd = if ($nUpd -gt 0) { New-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Action' 'Text' 'Action' }
+               else { New-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Muted' 'Muted' 'Muted' }
+        $choice = Invoke-CursorMenu 'Haupt' @(
+            $upd
+            (New-MenuItem '2' 'Apps installieren' ' >')
+            (New-MenuItem '3' 'Software & Listen' ' >')
+            (New-MenuItem '4' 'Status neu prüfen')
+            (New-MenuItem '5' 'Einstellungen' ' >')
+            (New-MenuItem '6' 'Wartung' ' >')
+            (New-MenuItem 'q' 'Beenden' '' 'Muted' 'Muted')
+        )
         switch ($choice) {
             '1' {
                 $sel = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' })
@@ -1478,7 +1566,7 @@ function Show-Menu($apps, $state) {
             'l' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
             'e' { Invoke-MenuConfigure }
             's' { if ($script:SelfStaged) { Start-SelfApply $script:SelfStaged.Staging $true; $script:MenuExit = $true } else { Start-SelfUpdateJob; Wait-Enter } }
-            'q' { return }
+            { $_ -in 'q', 'z' } { return }
             ''  { }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }

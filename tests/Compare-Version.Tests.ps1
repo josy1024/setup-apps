@@ -6,7 +6,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -214,5 +214,17 @@ Describe 'Get-ConfigDirFromEnv' {
         Get-ConfigDirFromEnv 'D:\cfg' 'C:\x' 'C:\Setup\app\setup-apps-Config' $true $true | Should -Be 'D:\cfg'
         Get-ConfigDirFromEnv '' '' 'C:\Setup\app\setup-apps-Config' $false $false |
             Should -Be 'C:\Setup\app\setup-apps-Config'
+    }
+}
+
+Describe 'Move-MenuSelection' {
+    It 'bewegt und wrapt' {
+        Move-MenuSelection 0 7 1 | Should -Be 1
+        Move-MenuSelection 6 7 1 | Should -Be 0
+        Move-MenuSelection 0 7 -1 | Should -Be 6
+        Move-MenuSelection 3 7 -1 | Should -Be 2
+    }
+    It 'leer bleibt 0' {
+        Move-MenuSelection 0 0 1 | Should -Be 0
     }
 }
