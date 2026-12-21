@@ -80,6 +80,7 @@ param(
     [switch]$SelfUpdate,
     [string]$Add,
     [string]$AddList,
+    [switch]$Help,
     [Alias('AllowAdmin')][switch]$AllowElevated
 )
 
@@ -91,19 +92,120 @@ $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ConfigFile     = Join-Path $ScriptDir 'setup-apps.config.json'
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList)
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList -or $Help)
+
+# --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
+# Cyan=Navigation/Hotkeys, Yellow=Aktion/Warnung, Green=ok/aktuell,
+# Red=Fehler, Gray=sekundaer (nicht zu dunkel, RDP/Tageslicht), White=Text.
+# Farbe ist nur Verstaerker, der Text traegt die Information immer selbst.
+# Ist Set-ColorText (RelaxedIT) geladen, laeuft die Ausgabe darueber, sonst
+# Fallback auf Write-Host. NO_COLOR oder umgeleitete Ausgabe = Plaintext.
+$script:SemanticColors = @{
+    Nav = 'Cyan'; Action = 'Yellow'; Warn = 'Yellow'; Ok = 'Green'
+    Error = 'Red'; Muted = 'Gray'; Text = 'White'
+}
+$script:NoColor = [bool]$env:NO_COLOR -or [Console]::IsOutputRedirected
+$script:SetColorTextCmd = Get-Command Set-ColorText -ErrorAction SilentlyContinue
+
+function Get-SemanticColor([string]$name) {
+    if ($script:SemanticColors.ContainsKey($name)) { return $script:SemanticColors[$name] }
+    return 'White'
+}
+
+function Get-PlainText($segments) {
+    return (($segments | ForEach-Object { [string]$_.Text }) -join '')
+}
+
+function Show-SafeColorText {
+    param(
+        [string]$Text,
+        [string]$Color = 'Text',
+        $Segments,
+        [switch]$NoNewline
+    )
+    if (-not $Segments) { $Segments = @(@{ Text = $Text; Color = $Color }) }
+    if ($script:NoColor) {
+        Write-Host (Get-PlainText $Segments) -NoNewline:$NoNewline
+        return
+    }
+    foreach ($seg in $Segments) {
+        $consoleColor = Get-SemanticColor ([string]$seg.Color)
+        $done = $false
+        if ($script:SetColorTextCmd) {
+            try {
+                $params = $script:SetColorTextCmd.Parameters
+                $out = $null
+                if ($params.ContainsKey('Text') -and $params.ContainsKey('Color')) {
+                    $out = Set-ColorText -Text ([string]$seg.Text) -Color $consoleColor
+                } elseif ($params.ContainsKey('Text') -and $params.ContainsKey('ForegroundColor')) {
+                    $out = Set-ColorText -Text ([string]$seg.Text) -ForegroundColor $consoleColor
+                } elseif ($params.ContainsKey('Message')) {
+                    $out = Set-ColorText -Message ([string]$seg.Text) -Color $consoleColor
+                } else {
+                    $out = Set-ColorText ([string]$seg.Text) $consoleColor
+                }
+                if ($out -is [string] -and $out) { Write-Host $out -NoNewline }
+                $done = $true
+            } catch {
+                # RelaxedIT-Funktion passt nicht oder fehlt: einmalig abschalten,
+                # danach stiller Fallback, niemals Abbruch.
+                $script:SetColorTextCmd = $null
+            }
+        }
+        if (-not $done) {
+            Write-Host ([string]$seg.Text) -ForegroundColor $consoleColor -NoNewline
+        }
+    }
+    if (-not $NoNewline) { Write-Host '' }
+}
+
+# Menuezeile: Hotkey cyan, Label weiss, Zusatz/ Pfeil gedaempft
+function Write-MenuItem([string]$key, [string]$label, [string]$suffix = '', [string]$keyColor = 'Nav', [string]$labelColor = 'Text', [string]$suffixColor = 'Muted') {
+    Show-SafeColorText -Segments @(
+        @{ Text = "  [$key] "; Color = $keyColor }
+        @{ Text = $label; Color = $labelColor }
+        @{ Text = $suffix; Color = $suffixColor }
+    )
+}
+
+function Read-MenuChoice {
+    Show-SafeColorText -Text 'Auswahl: ' -Color Nav -NoNewline
+    return (Read-Host).Trim().ToLower()
+}
+
+function Show-Help {
+    $lines = @(
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = '                          # Menue'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-List'; Color = 'Action' }, @{ Text = '                    # Status aller Apps'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Update'; Color = 'Action' }, @{ Text = '                  # veraltete/fehlende installieren'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Update -AllowElevated'; Color = 'Action' }, @{ Text = '   # System-Updater-Task'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Add'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<github-link>'; Color = 'Error' }, @{ Text = '       # Software per Link aufnehmen'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-AddList'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<weblink>'; Color = 'Error' }, @{ Text = '       # eigene Webliste aufnehmen'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Install'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<Name,Name>'; Color = 'Error' }, @{ Text = '       # bestimmte Apps installieren'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-SelfUpdate'; Color = 'Action' }, @{ Text = '              # setup-apps selbst aktualisieren'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Help'; Color = 'Action' }, @{ Text = '                    # diese Hilfe'; Color = 'Muted' })
+    )
+    Show-SafeColorText -Text 'setup-apps - Portable Apps aus GitHub-Releases, ohne Adminrechte' -Color Nav
+    Write-Host ''
+    foreach ($line in $lines) { Show-SafeColorText -Segments $line }
+    Write-Host ''
+    Show-SafeColorText -Text 'Alle Parameter stehen in der README und auf https://josy1024.github.io/setup-apps/' -Color Muted
+}
+
+
+if ($Help) { Show-Help; return }
 
 # --- nur als Benutzer --------------------------------------------------------
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 $script:Elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($script:Elevated -and -not $AllowElevated) {
-    Write-Host 'Dieses Skript ist für Portable Apps und läuft nur als normaler Benutzer (nicht "Als Administrator").' -ForegroundColor Red
+    Show-SafeColorText 'Dieses Skript ist für Portable Apps und läuft nur als normaler Benutzer (nicht "Als Administrator").' -Color Error
     Write-Host 'Bitte in einem normalen Terminal starten (oder bewusst mit -AllowElevated, z.B. aus einem System-Updater-Task).'
     exit 1
 }
 if ($script:Elevated) {
-    Write-Host 'Erhöht gestartet (-AllowElevated): Startmenü-Verknüpfungen werden übersprungen,' -ForegroundColor Yellow
-    Write-Host 'sie würden im Profil des erhöhten Kontos landen statt beim Benutzer.' -ForegroundColor Yellow
+    Show-SafeColorText 'Erhöht gestartet (-AllowElevated): Startmenü-Verknüpfungen werden übersprungen,' -Color Action
+    Show-SafeColorText 'sie würden im Profil des erhöhten Kontos landen statt beim Benutzer.' -Color Action
 }
 
 # --- Konfiguration -----------------------------------------------------------
@@ -143,7 +245,7 @@ function Save-Config([string]$appDir, [string]$listUrl, $customLists) {
     }
     [pscustomobject]@{ AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists) } |
         ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
-    Write-Host "Gespeichert: $ConfigFile" -ForegroundColor DarkGray
+    Show-SafeColorText "Gespeichert: $ConfigFile" -Color Muted
 }
 
 function Test-ListUrl([string]$url) {
@@ -156,7 +258,7 @@ function Test-ListUrl([string]$url) {
 # Erststart / -Configure: Online-Liste und Zielordner abfragen
 function Invoke-FirstStart($cfg) {
     Write-Host ''
-    Write-Host '== setup-apps einrichten ==' -ForegroundColor Cyan
+    Show-SafeColorText '== setup-apps einrichten ==' -Color Nav
     Write-Host ''
     $curUrl = if ($cfg -and $cfg.PSObject.Properties['ListUrl']) { $cfg.ListUrl } else { $DefaultListUrl }
     if (-not $curUrl) { $curUrl = 'lokal' }
@@ -167,8 +269,8 @@ function Invoke-FirstStart($cfg) {
         if ($in -ieq 'lokal' -or $in -ieq 'local') { $url = ''; break }
         $url = Resolve-ListUrl $in
         $n = Test-ListUrl $url
-        if ($n -gt 0) { Write-Host "  ok: $n Apps in $url" -ForegroundColor Green; break }
-        Write-Host "  Nicht erreichbar oder leer: $url" -ForegroundColor Red
+        if ($n -gt 0) { Show-SafeColorText "  ok: $n Apps in $url" -Color Ok; break }
+        Show-SafeColorText "  Nicht erreichbar oder leer: $url" -Color Error
         if ((Read-Host '  Trotzdem verwenden? (j/n)').Trim().ToLower() -eq 'j') { break }
     }
     $curDir = if ($cfg -and $cfg.AppDir) { $cfg.AppDir } else { Get-DefaultAppDir }
@@ -267,7 +369,7 @@ function Save-ListCache([string]$url, [string]$text, [int]$count) {
         Move-Item -Path $tmp -Destination "$base.csv" -Force
         [pscustomobject]@{ Url = $url; Fetched = (Get-Date).ToString('o'); Count = $count } |
             ConvertTo-Json | Set-Content -Path "$base.json" -Encoding UTF8
-    } catch { Write-Host "  Cache nicht schreibbar ($url): $($_.Exception.Message)" -ForegroundColor Yellow }
+    } catch { Show-SafeColorText "  Cache nicht schreibbar ($url): $($_.Exception.Message)" -Color Action }
 }
 
 function Read-ListCache([string]$url) {
@@ -316,32 +418,32 @@ function Get-CustomList([string]$url) {
 }
 
 function Write-ListInfo {
-    Write-Host "Liste: $script:ListSource" -ForegroundColor DarkGray
-    if ($ListUrl) { Write-Host "  Online: $ListUrl" -ForegroundColor DarkGray }
+    Show-SafeColorText "Liste: $script:ListSource" -Color Muted
+    if ($ListUrl) { Show-SafeColorText "  Online: $ListUrl" -Color Muted }
     foreach ($info in $script:CustomListInfo) {
         $line = "  Custom: $($info.Url) ($($info.Rows.Count)"
         if ($info.FromCache -and $info.Fetched) { $line += ", Cache $($info.Fetched.ToString('dd.MM. HH:mm'))" }
         elseif ($info.Rows.Count -eq 0) { $line += ', nicht erreichbar, kein Cache' }
-        Write-Host ($line + ')') -ForegroundColor DarkGray
+        Show-SafeColorText ($line + ')') -Color Muted
     }
 }
 
 # Eigene Webliste aufnehmen (Menü [l] / -AddList): erst prüfen, dann speichern.
 function Add-CustomList([string]$value) {
     $url = Resolve-ListUrl $value $Branch
-    if (-not $url) { Write-Host 'Kein Link angegeben.' -ForegroundColor Yellow; return $false }
+    if (-not $url) { Show-SafeColorText 'Kein Link angegeben.' -Color Action; return $false }
     if ($script:CustomLists -contains $url) {
-        Write-Host "Bereits aufgenommen: $url" -ForegroundColor Yellow; return $false
+        Show-SafeColorText "Bereits aufgenommen: $url" -Color Action; return $false
     }
     $info = Get-CustomList $url
     if ($info.Rows.Count -eq 0) {
-        Write-Host "Nicht erreichbar oder keine gültigen Apps: $url (nicht aufgenommen)" -ForegroundColor Red
+        Show-SafeColorText "Nicht erreichbar oder keine gültigen Apps: $url (nicht aufgenommen)" -Color Error
         return $false
     }
     $script:CustomLists = @($script:CustomLists) + $url
     $cfgUrl = if ($config -and $config.PSObject.Properties['ListUrl']) { $config.ListUrl } else { $ListUrl }
     Save-Config $AppDir $cfgUrl $script:CustomLists
-    Write-Host "Eigene Webliste aufgenommen: $url ($($info.Rows.Count) Apps)" -ForegroundColor Green
+    Show-SafeColorText "Eigene Webliste aufgenommen: $url ($($info.Rows.Count) Apps)" -Color Ok
     return $true
 }
 
@@ -367,7 +469,7 @@ function Import-AppList {
             $n = Add-CsvApps $apps @(ConvertTo-AppRows $text) 'online'
             if ($n -gt 0) { $online = $true; $src += "online ($n)" }
         } catch {
-            Write-Host "Online-Liste nicht erreichbar: $ListUrl" -ForegroundColor Yellow
+            Show-SafeColorText "Online-Liste nicht erreichbar: $ListUrl" -Color Action
         }
     }
     if (-not $online -and (Test-Path $RepoList)) {
@@ -403,11 +505,11 @@ function Invoke-SelfUpdate {
         $git = Get-Command git -ErrorAction SilentlyContinue
         if ($git) {
             & $git.Source -C $ScriptDir pull --ff-only
-            if ($LASTEXITCODE -eq 0) { Write-Host 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -ForegroundColor Green }
+            if ($LASTEXITCODE -eq 0) { Show-SafeColorText 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -Color Ok }
             return
         }
     }
-    Write-Host 'Suche neuestes setup-apps-Paket ...' -ForegroundColor DarkGray
+    Show-SafeColorText 'Suche neuestes setup-apps-Paket ...' -Color Muted
     try {
         $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers (Get-GitHubHeaders)
         $asset = Select-PackageAsset $rel.assets
@@ -434,9 +536,9 @@ function Invoke-SelfUpdate {
         } finally {
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "setup-apps $($rel.tag_name) installiert. Bitte neu starten, damit Änderungen greifen." -ForegroundColor Green
+        Show-SafeColorText "setup-apps $($rel.tag_name) installiert. Bitte neu starten, damit Änderungen greifen." -Color Ok
     } catch {
-        Write-Host "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -ForegroundColor Red
+        Show-SafeColorText "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -Color Error
         Write-Host 'Manuell: irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex'
     }
 }
@@ -690,7 +792,7 @@ function Install-App($app, $latest, $state) {
     $folder = "$($app.Name)-$($latest.Version)"
     $dest = Join-Path $AppDir $folder
     Write-Host ""
-    Write-Host "== $($app.Name) $($latest.Version)" -ForegroundColor Cyan
+    Show-SafeColorText "== $($app.Name) $($latest.Version)" -Color Nav
     if ($DryRun) { Write-Host "  [DryRun] würde $($latest.File) nach $dest installieren"; return }
 
     if (-not (Test-Path $dest)) {
@@ -705,7 +807,7 @@ function Install-App($app, $latest, $state) {
     if (Set-Junction $link $dest) { $base = $link; Write-Host "  Junction: $link -> $folder" }
     if (Test-ShortcutAllowed $script:Elevated $NoShortcut) { Set-Shortcut $app $base }
     elseif ($script:Elevated -and -not $NoShortcut) {
-        Write-Host '  Verknüpfung übersprungen (erhöht, falsches Profil).' -ForegroundColor DarkGray
+        Show-SafeColorText '  Verknüpfung übersprungen (erhöht, falsches Profil).' -Color Muted
     }
 
     $prev = $state[$app.Name]
@@ -720,7 +822,7 @@ function Install-App($app, $latest, $state) {
         History   = $history
     }
     Save-State $state
-    Write-Host "  fertig" -ForegroundColor Green
+    Show-SafeColorText "  fertig" -Color Ok
 }
 
 function Invoke-Prune($apps, $state) {
@@ -744,7 +846,7 @@ function Invoke-Prune($apps, $state) {
 
 # --- Status ------------------------------------------------------------------
 function Get-StatusRows($apps, $state) {
-    Write-Host "Prüfe $($apps.Count) Apps ..." -ForegroundColor DarkGray
+    Show-SafeColorText "Prüfe $($apps.Count) Apps ..." -Color Muted
     $i = 0
     foreach ($app in $apps) {
         $i++
@@ -770,16 +872,21 @@ function Get-StatusRows($apps, $state) {
 }
 
 function Write-StatusTable($rows, $marked) {
-    $color = @{ aktuell = 'Green'; Update = 'Yellow'; fehlt = 'Cyan'; neuer = 'Magenta'; FEHLER = 'Red' }
-    Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5,-9} {6}' -f '', 'Nr', 'Name', 'Installiert', 'Neueste', 'Liste', 'Status') -ForegroundColor DarkGray
+    $color = @{ aktuell = 'Ok'; Update = 'Action'; fehlt = 'Action'; neuer = 'Nav'; FEHLER = 'Error' }
+    Show-SafeColorText ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5,-9} {6}' -f '', 'Nr', 'Name', 'Installiert', 'Neueste', 'Liste', 'Status') -Color Nav
     foreach ($r in $rows) {
         $box = if ($null -ne $marked) { if ($marked -contains $r.Nr) { '[x]' } else { '[ ]' } } else { '' }
+        $boxColor = if ($box -eq '[x]') { 'Ok' } else { 'Muted' }
         $inst = if ($r.Installiert) { $r.Installiert } else { '-' }
         if ($inst.Length -gt 27) { $inst = $inst.Substring(0, 24) + '...' }
         $neu = [string]$r.Neueste
         if ($neu.Length -gt 19) { $neu = $neu.Substring(0, 16) + '...' }
-        Write-Host ('  {0,-3} {1,-3} {2,-14} {3,-28} {4,-20} {5,-9} ' -f $box, $r.Nr, $r.Name, $inst, $neu, $r.Quelle) -NoNewline
-        Write-Host $r.Status -ForegroundColor $color[$r.Status]
+        Show-SafeColorText -Segments @(
+            @{ Text = ('  {0,-3} ' -f $box); Color = $boxColor }
+            @{ Text = ('{0,-3} {1,-14} {2,-28} {3,-20} ' -f $r.Nr, $r.Name, $inst, $neu); Color = 'Text' }
+            @{ Text = ('{0,-9} ' -f $r.Quelle); Color = 'Muted' }
+            @{ Text = $r.Status; Color = $color[$r.Status] }
+        )
     }
 }
 
@@ -789,11 +896,11 @@ function Invoke-Install($rows, $state) {
     $failed = @()
     foreach ($r in $todo) {
         try { Install-App $r.App $r.Latest $state }
-        catch { Write-Host "  FEHLER bei $($r.Name): $($_.Exception.Message)" -ForegroundColor Red; $failed += $r.Name }
+        catch { Show-SafeColorText "  FEHLER bei $($r.Name): $($_.Exception.Message)" -Color Error; $failed += $r.Name }
     }
     Write-Host ''
-    if ($failed) { Write-Host "Fehlgeschlagen: $($failed -join ', ')" -ForegroundColor Red; return $false }
-    Write-Host 'Alles erledigt.' -ForegroundColor Green
+    if ($failed) { Show-SafeColorText "Fehlgeschlagen: $($failed -join ', ')" -Color Error; return $false }
+    Show-SafeColorText 'Alles erledigt.' -Color Ok
     return $true
 }
 
@@ -806,7 +913,7 @@ function Select-Apps($rows) {
     $marked = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' } | ForEach-Object { $_.Nr })
     while ($true) {
         Clear-Screen
-        Write-Host 'Apps auswählen' -ForegroundColor Cyan
+        Show-SafeColorText 'Apps auswählen' -Color Nav
         Write-Host ''
         Write-StatusTable $rows $marked
         Write-Host ''
@@ -872,14 +979,14 @@ function ConvertTo-AssetPattern([string]$assetName, [string]$version) {
 function Add-SoftwareInteractive([string]$link) {
     if (-not $link) { $link = (Read-Host 'GitHub-Link einfügen (github.com/owner/repo)').Trim() }
     $repo = Resolve-GitHubRepo $link
-    if (-not $repo) { Write-Host "Kein GitHub-Link erkannt: $link" -ForegroundColor Red; return $null }
-    Write-Host "Prüfe $repo ..." -ForegroundColor DarkGray
+    if (-not $repo) { Show-SafeColorText "Kein GitHub-Link erkannt: $link" -Color Error; return $null }
+    Show-SafeColorText "Prüfe $repo ..." -Color Muted
     try {
         $info = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo" -Headers (Get-GitHubHeaders)
         $rels = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=30" -Headers (Get-GitHubHeaders) |
             Where-Object { -not $_.draft })
     } catch {
-        Write-Host "GitHub nicht erreichbar oder Repo unbekannt: $repo ($($_.Exception.Message))" -ForegroundColor Red
+        Show-SafeColorText "GitHub nicht erreichbar oder Repo unbekannt: $repo ($($_.Exception.Message))" -Color Error
         return $null
     }
     # Kandidaten: neuestes Stable-Release und neuestes Pre-Release mit portablen Assets
@@ -899,7 +1006,7 @@ function Add-SoftwareInteractive([string]$link) {
         }
     }
     if ($choices.Count -eq 0) {
-        Write-Host "Keine portablen Release-Assets (.zip/.7z/.tar/.exe) in $repo gefunden, nichts aufgenommen." -ForegroundColor Red
+        Show-SafeColorText "Keine portablen Release-Assets (.zip/.7z/.tar/.exe) in $repo gefunden, nichts aufgenommen." -Color Error
         return $null
     }
     Write-Host ''
@@ -910,7 +1017,7 @@ function Add-SoftwareInteractive([string]$link) {
     $pick = (Read-Host 'Asset wählen [Enter = 1]').Trim()
     $idx = 0
     if ($pick -match '^\d+$' -and [int]$pick -ge 1 -and [int]$pick -le $choices.Count) { $idx = [int]$pick - 1 }
-    elseif ($pick) { Write-Host 'Ungültige Auswahl, abgebrochen.' -ForegroundColor Yellow; return $null }
+    elseif ($pick) { Show-SafeColorText 'Ungültige Auswahl, abgebrochen.' -Color Action; return $null }
     $choice = $choices[$idx]
     $defaultName = ($repo -split '/')[1]
     $name = (Read-Host "Name [Enter = $defaultName]").Trim()
@@ -927,13 +1034,13 @@ function Add-SoftwareInteractive([string]$link) {
     Write-Host ''
     Write-Host "  $($row.Name),github,$($row.Source),$($row.AssetPattern),$($row.Channel),,$($row.Exe),$($row.Description)"
     if ((Read-Host "In apps.local.csv aufnehmen? (j/n)").Trim().ToLower() -ne 'j') {
-        Write-Host 'Abgebrochen, nichts geschrieben.' -ForegroundColor Yellow; return $null
+        Show-SafeColorText 'Abgebrochen, nichts geschrieben.' -Color Action; return $null
     }
     $existing = @()
     if (Test-Path $LocalList) { $existing = @(ConvertTo-AppRows (Get-Content $LocalList -Raw)) }
     if ($existing | Where-Object { $_.Name -eq $name }) {
         if ((Read-Host "$name steht schon in apps.local.csv. Ersetzen? (j/n)").Trim().ToLower() -ne 'j') {
-            Write-Host 'Abgebrochen, nichts geschrieben.' -ForegroundColor Yellow; return $null
+            Show-SafeColorText 'Abgebrochen, nichts geschrieben.' -Color Action; return $null
         }
         $existing = @($existing | Where-Object { $_.Name -ne $name })
     }
@@ -944,7 +1051,7 @@ function Add-SoftwareInteractive([string]$link) {
         }
     }) + $row
     $all | Export-Csv -Path $LocalList -NoTypeInformation -Encoding UTF8
-    Write-Host "Aufgenommen: $name ($repo) in $LocalList" -ForegroundColor Green
+    Show-SafeColorText "Aufgenommen: $name ($repo) in $LocalList" -Color Ok
     return $row
 }
 
@@ -952,9 +1059,9 @@ function Add-SoftwareInteractive([string]$link) {
 function Show-CustomLists {
     while ($true) {
         Clear-Screen
-        Write-Host 'Eigene Weblisten (applist.csv per Weblink)' -ForegroundColor Cyan
+        Show-SafeColorText 'Eigene Weblisten (applist.csv per Weblink)' -Color Nav
         Write-Host ''
-        if ($script:CustomLists.Count -eq 0) { Write-Host '  (noch keine)' -ForegroundColor DarkGray }
+        if ($script:CustomLists.Count -eq 0) { Show-SafeColorText '  (noch keine)' -Color Muted }
         for ($i = 0; $i -lt $script:CustomLists.Count; $i++) {
             $info = $script:CustomListInfo | Where-Object { $_.Url -eq $script:CustomLists[$i] } | Select-Object -First 1
             $extra = ''
@@ -976,7 +1083,7 @@ function Show-CustomLists {
                 $script:CustomLists = @($script:CustomLists | Where-Object { $_ -ne $gone })
                 $cfgUrl = if ($config -and $config.PSObject.Properties['ListUrl']) { $config.ListUrl } else { $ListUrl }
                 Save-Config $AppDir $cfgUrl $script:CustomLists
-                Write-Host "Entfernt: $gone" -ForegroundColor Yellow
+                Show-SafeColorText "Entfernt: $gone" -Color Action
             }
             Wait-Enter
         } else {
@@ -991,11 +1098,11 @@ function Show-CustomLists {
 # [5] Einstellungen, [6] Wartung, [q] Beenden. Alte Hotkeys a/l/e/s gehen weiter.
 function Write-MenuHeader([string]$breadcrumb) {
     Clear-Screen
-    Write-Host '==========================================================' -ForegroundColor DarkCyan
-    Write-Host '  setup-apps  -  Portable Apps in ' -NoNewline; Write-Host $AppDir -ForegroundColor White
-    if ($breadcrumb) { Write-Host "  setup-apps > $breadcrumb" -ForegroundColor Cyan }
+    Show-SafeColorText '==========================================================' -Color Nav
+    Show-SafeColorText -Segments @(@{ Text = '  setup-apps'; Color = 'Nav' }, @{ Text = '  -  Portable Apps in '; Color = 'Text' }, @{ Text = $AppDir; Color = 'Muted' })
+    if ($breadcrumb) { Show-SafeColorText "  setup-apps > $breadcrumb" -Color Nav }
     Write-ListInfo
-    Write-Host '==========================================================' -ForegroundColor DarkCyan
+    Show-SafeColorText '==========================================================' -Color Nav
     Write-Host ''
     Write-StatusTable $script:MenuRows $null
     Write-Host ''
@@ -1039,7 +1146,7 @@ function Invoke-MenuEditLocal {
 
 function Invoke-MenuConfigure {
     [void](Invoke-FirstStart (Read-Config))
-    Write-Host 'Bitte setup-apps neu starten, damit die Einstellungen greifen.' -ForegroundColor Yellow
+    Show-SafeColorText 'Bitte setup-apps neu starten, damit die Einstellungen greifen.' -Color Action
     Wait-Enter
     $script:MenuExit = $true
 }
@@ -1047,11 +1154,11 @@ function Invoke-MenuConfigure {
 function Show-AppsMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Apps installieren'
-        Write-Host '  [1] Apps auswählen und installieren'
-        Write-Host '  [2] Alle installieren / neu verknüpfen'
-        Write-Host '  [z] Zurück'
+        Write-MenuItem '1' 'Apps auswählen und installieren'
+        Write-MenuItem '2' 'Alle installieren / neu verknüpfen'
+        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
         Write-Host ''
-        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        $choice = Read-MenuChoice
         switch ($choice) {
             '1' { Invoke-MenuInstall @(Select-Apps $script:MenuRows) }
             '2' {
@@ -1060,7 +1167,7 @@ function Show-AppsMenu {
                 }
             }
             { $_ -in 'z', 'q', '' } { return }
-            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
     }
 }
@@ -1068,20 +1175,20 @@ function Show-AppsMenu {
 function Show-SoftwareMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Software & Listen'
-        Write-Host '  [1] Neue Software hinzufügen (GitHub-Link einfügen)'
-        Write-Host "  [2] Eigene Weblisten verwalten ($($script:CustomLists.Count))"
-        Write-Host '  [3] Eigene Apps (apps.local.csv) bearbeiten'
-        Write-Host '  [4] Online-Liste / Einrichtung ändern'
-        Write-Host '  [z] Zurück'
+        Write-MenuItem '1' 'Neue Software hinzufügen' ' (GitHub-Link einfügen)'
+        Write-MenuItem '2' 'Eigene Weblisten verwalten' " ($($script:CustomLists.Count))"
+        Write-MenuItem '3' 'Eigene Apps bearbeiten' ' (apps.local.csv)'
+        Write-MenuItem '4' 'Online-Liste / Einrichtung ändern'
+        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
         Write-Host ''
-        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        $choice = Read-MenuChoice
         switch ($choice) {
             '1' { Invoke-MenuAddSoftware }
             '2' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
             '3' { Invoke-MenuEditLocal }
             '4' { Invoke-MenuConfigure }
             { $_ -in 'z', 'q', '' } { return }
-            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
     }
 }
@@ -1089,13 +1196,13 @@ function Show-SoftwareMenu {
 function Show-SettingsMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Einstellungen'
-        Write-Host '  [1] Probelauf (DryRun): ' -NoNewline; if ($script:DryRun) { Write-Host 'AN' -ForegroundColor Yellow } else { Write-Host 'aus' }
-        Write-Host '  [2] Startmenü-Verknüpfungen: ' -NoNewline; if ($script:NoShortcut) { Write-Host 'aus' -ForegroundColor Yellow } else { Write-Host 'an' }
-        Write-Host "  [3] Versionen je App behalten: $Keep"
-        Write-Host '  [4] Zielordner / Einrichtung ändern'
-        Write-Host '  [z] Zurück'
+        if ($script:DryRun) { Write-MenuItem '1' 'Probelauf (DryRun): ' 'AN' 'Nav' 'Text' 'Action' } else { Write-MenuItem '1' 'Probelauf (DryRun): ' 'aus' 'Nav' 'Text' 'Muted' }
+        if ($script:NoShortcut) { Write-MenuItem '2' 'Startmenü-Verknüpfungen: ' 'aus' 'Nav' 'Text' 'Action' } else { Write-MenuItem '2' 'Startmenü-Verknüpfungen: ' 'an' 'Nav' 'Text' 'Ok' }
+        Write-MenuItem '3' 'Versionen je App behalten: ' "$Keep" -suffixColor Text
+        Write-MenuItem '4' 'Zielordner / Einrichtung ändern'
+        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
         Write-Host ''
-        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        $choice = Read-MenuChoice
         switch ($choice) {
             '1' { $script:DryRun = -not $script:DryRun }
             '2' { $script:NoShortcut = -not $script:NoShortcut; if (-not $script:NoShortcut) { Set-ScriptShortcut } }
@@ -1105,7 +1212,7 @@ function Show-SettingsMenu {
             }
             '4' { Invoke-MenuConfigure }
             { $_ -in 'z', 'q', '' } { return }
-            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
     }
 }
@@ -1113,18 +1220,18 @@ function Show-SettingsMenu {
 function Show-MaintenanceMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Wartung'
-        Write-Host "  [1] Alte Versionen aufräumen (behalten: $Keep)"
-        Write-Host '  [2] setup-apps selbst aktualisieren (Release-Paket)'
-        Write-Host "  [3] Ordner $AppDir öffnen"
-        Write-Host '  [z] Zurück'
+        Write-MenuItem '1' 'Alte Versionen aufräumen' " (behalten: $Keep)"
+        Write-MenuItem '2' 'setup-apps selbst aktualisieren' ' (Release-Paket)'
+        Write-MenuItem '3' 'Ordner öffnen' " $AppDir"
+        Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
         Write-Host ''
-        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        $choice = Read-MenuChoice
         switch ($choice) {
             '1' { Invoke-Prune $script:MenuApps $script:MenuState; Wait-Enter }
             '2' { Invoke-SelfUpdate; Wait-Enter }
             '3' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
             { $_ -in 'z', 'q', '' } { return }
-            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
     }
 }
@@ -1137,19 +1244,20 @@ function Show-Menu($apps, $state) {
     while (-not $script:MenuExit) {
         Write-MenuHeader ''
         $nUpd = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' }).Count
-        Write-Host "  [1] Updates + fehlende installieren ($nUpd)"
-        Write-Host '  [2] Apps installieren >'
-        Write-Host '  [3] Software & Listen >'
-        Write-Host '  [4] Status neu prüfen'
-        Write-Host '  [5] Einstellungen >'
-        Write-Host '  [6] Wartung >'
-        Write-Host '  [q] Beenden'
+        if ($nUpd -gt 0) { Write-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Action' 'Text' 'Action' }
+        else { Write-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Muted' 'Muted' 'Muted' }
+        Write-MenuItem '2' 'Apps installieren' ' >'
+        Write-MenuItem '3' 'Software & Listen' ' >'
+        Write-MenuItem '4' 'Status neu prüfen'
+        Write-MenuItem '5' 'Einstellungen' ' >'
+        Write-MenuItem '6' 'Wartung' ' >'
+        Write-MenuItem 'q' 'Beenden' '' 'Muted' 'Muted'
         Write-Host ''
-        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        $choice = Read-MenuChoice
         switch ($choice) {
             '1' {
                 $sel = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' })
-                if ($sel.Count -eq 0) { Write-Host 'Alles aktuell.' -ForegroundColor Green; Wait-Enter }
+                if ($sel.Count -eq 0) { Show-SafeColorText 'Alles aktuell.' -Color Ok; Wait-Enter }
                 else { Invoke-MenuInstall $sel }
             }
             '2' { Show-AppsMenu }
@@ -1163,7 +1271,7 @@ function Show-Menu($apps, $state) {
             's' { Invoke-SelfUpdate; Wait-Enter }
             'q' { return }
             ''  { }
-            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
     }
 }
@@ -1186,7 +1294,7 @@ if ($Interactive) { Show-Menu $apps $state; return }
 Write-ListInfo
 
 if ($Add) {
-    if ($script:Elevated) { Write-Host '-Add braucht Rückfragen und läuft nur als normaler Benutzer.' -ForegroundColor Red; exit 1 }
+    if ($script:Elevated) { Show-SafeColorText '-Add braucht Rückfragen und läuft nur als normaler Benutzer.' -Color Error; exit 1 }
     $added = Add-SoftwareInteractive $Add
     if (-not $added) { exit 2 }
     $apps = Import-AppList

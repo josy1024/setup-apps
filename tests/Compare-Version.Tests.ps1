@@ -2,10 +2,11 @@ BeforeAll {
     # nur die Versionsfunktionen aus dem Skript laden, ohne es auszuführen
     $script = Join-Path $PSScriptRoot '..\Setup-Apps.ps1'
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
+    $script:SemanticColors = @{ Nav = 'Cyan'; Action = 'Yellow'; Warn = 'Yellow'; Ok = 'Green'; Error = 'Red'; Muted = 'Gray'; Text = 'White' }
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -140,7 +141,7 @@ Describe 'ConvertTo-AppRows' {
     }
 }
 
-Describe 'Select-PackageAsset' {
+Describe 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText' {
     It 'findet das setup-apps-Paket-ZIP im Release' {
         $assets = @(
             [pscustomobject]@{ name = 'Source code.zip' }
@@ -148,5 +149,20 @@ Describe 'Select-PackageAsset' {
         )
         (Select-PackageAsset $assets).name | Should -Be 'setup-apps-1.0.0.zip'
         Select-PackageAsset @() | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'RelaxedNight Farben' {
+    It 'semantisches Mapping' {
+        Get-SemanticColor 'Nav' | Should -Be 'Cyan'
+        Get-SemanticColor 'Action' | Should -Be 'Yellow'
+        Get-SemanticColor 'Ok' | Should -Be 'Green'
+        Get-SemanticColor 'Error' | Should -Be 'Red'
+        Get-SemanticColor 'Muted' | Should -Be 'Gray'
+        Get-SemanticColor 'Unbekannt' | Should -Be 'White'
+    }
+    It 'Plaintext bleibt vollstaendig (Farbe ist nur Verstaerker)' {
+        $seg = @(@{ Text = '  [1] '; Color = 'Action' }, @{ Text = 'Updates'; Color = 'Text' }, @{ Text = ' (3)'; Color = 'Action' })
+        Get-PlainText $seg | Should -Be '  [1] Updates (3)'
     }
 }

@@ -23,7 +23,12 @@ That downloads the package ZIP from the latest release, installs to
 - **Verified downloads:** SHA256 from GitHub is checked when the release provides it.
 - **Side by side:** every version gets its own folder, a junction always points to the current one.
 
-The menu and messages are in German.
+The menu and messages are in German. Colors follow a semantic scheme
+(cyan navigation/hotkeys, yellow action needed, green current, red errors,
+gray secondary); color only amplifies, the text always carries the meaning.
+If `Set-ColorText` from the RelaxedIT module is loaded, output goes through
+it, otherwise a built-in fallback is used. `NO_COLOR=1` or redirected output
+gives plain text.
 
 ## Quick start
 
@@ -102,6 +107,7 @@ updates).
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
 | `-SelfUpdate` | Update setup-apps itself from the latest release package ZIP (in a git checkout: `git pull`); config is preserved |
+| `-Help` | Colored CLI help |
 | `-AllowElevated` | Allow running elevated, for integration in a system updater task (alias `-AllowAdmin`). Elevated runs create no Start menu shortcuts, they would land in the elevated account's profile; the Setup-Apps Script entry appears on the next normal run |
 
 Parameters win over `setup-apps.config.json`, which wins over the defaults.
