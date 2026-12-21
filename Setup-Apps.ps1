@@ -21,10 +21,10 @@
     2. Fällt online aus: apps.csv neben diesem Skript (Repo-Checkout)
     2b. Eigene Weblisten (CustomLists in setup-apps.config.json, Menü [l] oder
        -AddList <Link>): werden bei jedem Start zuerst aktualisiert und robust
-       in <AppDir>\_lists\ gecacht. Fällt der Abruf aus oder liefert er nichts
+       in <AppDir>\setup-apps-Cache\lists gecacht. Fällt der Abruf aus oder liefert er nichts
        Gültiges, gilt die letzte gute Cache-Kopie; kaputte Zeilen werden
        übersprungen, eine gute Kopie wird nie durch eine leere ersetzt.
-    3. Eigene Ergänzungen: <AppDir>\apps.local.csv (gewinnt bei gleichem Namen)
+    3. Eigene Ergänzungen: %APPDATA%\setup-apps\apps.local.csv (gewinnt bei gleichem Namen)
 
   Neue Software kommt per Menü [a] oder -Add <github-Link> dazu: Link einfügen,
   portables Release-Asset auswählen, der Eintrag landet in apps.local.csv.
@@ -89,10 +89,9 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ConfigFile     = Join-Path $ScriptDir 'setup-apps.config.json'
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList -or $Help)
 
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
@@ -242,6 +241,42 @@ function Get-DefaultAppDir {
     return (Get-DefaultAppDirFromPath $ScriptDir (Test-Path (Join-Path $ScriptDir '.git')))
 }
 
+# --- Trennung: Programm / Settings / Cache, nie mischen ----------------------
+# Programm: $ScriptDir (nur lesen, Selbst-Update tauscht Paketdateien)
+# Settings: $env:APPDATA\setup-apps, alternativ <AppDir>\setup-apps-Config
+#           (Shared-Config gewinnt, wenn sie existiert: elevated Task sieht
+#           das Benutzer-AppData nicht). Override: SETUP_APPS_CONFIG_DIR.
+# Cache:    <AppDir>\setup-apps-Cache (Listen-Cache, Downloads, Staging)
+function Get-ConfigDirFromEnv([string]$override, [string]$appData, [string]$sharedDir, [bool]$appDataHasConfig, [bool]$sharedHasConfig) {
+    if ($override) { return $override }
+    if ($appData -and $appDataHasConfig) { return (Join-Path $appData 'setup-apps') }
+    if ($sharedHasConfig) { return $sharedDir }
+    if ($appData) { return (Join-Path $appData 'setup-apps') }
+    return $sharedDir
+}
+
+$SharedConfigDir = Join-Path (Get-DefaultAppDir) 'setup-apps-Config'
+$ConfigDir = Get-ConfigDirFromEnv $env:SETUP_APPS_CONFIG_DIR $env:APPDATA $SharedConfigDir `
+    ([bool]($env:APPDATA -and (Test-Path (Join-Path $env:APPDATA 'setup-apps\setup-apps.config.json')))) `
+    (Test-Path (Join-Path $SharedConfigDir 'setup-apps.config.json'))
+$ConfigFile = Join-Path $ConfigDir 'setup-apps.config.json'
+
+# Altlasten aus Programm-/App-Ordner einmalig in den Settings-Ordner kopieren
+function Move-LegacySettings {
+    $legacy = @(
+        @{ Old = (Join-Path $ScriptDir 'setup-apps.config.json'); New = $ConfigFile }
+        @{ Old = (Join-Path $ScriptDir 'apps.local.csv'); New = (Join-Path $ConfigDir 'apps.local.csv') }
+    )
+    foreach ($item in $legacy) {
+        if ((Test-Path $item.Old) -and -not (Test-Path $item.New)) {
+            New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+            Copy-Item $item.Old $item.New -Force
+            Show-SafeColorText "Settings übernommen: $($item.New)" -Color Muted
+        }
+    }
+}
+Move-LegacySettings
+
 function Read-Config {
     if (Test-Path $ConfigFile) {
         try { return (Get-Content $ConfigFile -Raw | ConvertFrom-Json) } catch { Write-Warning "Konfiguration unlesbar: $ConfigFile" }
@@ -254,6 +289,7 @@ function Save-Config([string]$appDir, [string]$listUrl, $customLists) {
         $old = Read-Config
         $customLists = if ($old -and $old.PSObject.Properties['CustomLists']) { @($old.CustomLists) } else { @() }
     }
+    New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     [pscustomobject]@{ AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists) } |
         ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
     Show-SafeColorText "Gespeichert: $ConfigFile" -Color Muted
@@ -314,10 +350,21 @@ $script:CustomListInfo = @()
 $script:CustomRunCache = @{}
 
 if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir | Out-Null }
-$LocalList   = Join-Path $AppDir 'apps.local.csv'
-$ListCacheDir = Join-Path $AppDir '_lists'
-$StateFile   = Join-Path $AppDir 'apps.state.json'
-$DownloadDir = Join-Path $AppDir '_downloads'
+$CacheDir     = Join-Path $AppDir 'setup-apps-Cache'
+$LocalList    = Join-Path $ConfigDir 'apps.local.csv'
+$ListCacheDir = Join-Path $CacheDir 'lists'
+$StateFile    = Join-Path $ConfigDir 'apps.state.json'
+$DownloadDir  = Join-Path $CacheDir 'downloads'
+# Altlasten aus dem App-Ordner einmalig übernehmen (kopieren, nie löschen)
+foreach ($legacy in @(
+    @{ Old = (Join-Path $AppDir 'apps.local.csv'); New = $LocalList }
+    @{ Old = (Join-Path $AppDir 'apps.state.json'); New = $StateFile }
+)) {
+    if ((Test-Path $legacy.Old) -and -not (Test-Path $legacy.New)) {
+        New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+        Copy-Item $legacy.Old $legacy.New -Force
+    }
+}
 $StartMenu   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Portable Apps'
 $script:ListSource = ''
 
@@ -524,8 +571,8 @@ function Test-SelfApp($app) {
 }
 
 function Get-SelfStagingDir([string]$version) {
-    $base = if ($AppDir) { $AppDir } else { $ScriptDir }
-    return (Join-Path $base "_staging\setup-apps-$version")
+    $base = if ($CacheDir) { $CacheDir } elseif ($AppDir) { Join-Path $AppDir 'setup-apps-Cache' } else { Join-Path (Get-DefaultAppDir) 'setup-apps-Cache' }
+    return (Join-Path $base "staging\setup-apps-$version")
 }
 
 # Updater-Skript als Text, damit es testbar ist und ohne laufendes Skript geht
@@ -587,7 +634,7 @@ function Start-SelfApply([string]$staging, [bool]$restart) {
 function Start-SelfUpdateJob {
     if ($script:SelfJob -and $script:SelfJob.State -eq 'Running') { return }
     if (Test-Path (Join-Path $ScriptDir '.git')) { Invoke-SelfUpdate; return }
-    $appDir = $AppDir; $scriptDir = $ScriptDir
+    $appDir = $CacheDir; $scriptDir = $ScriptDir
     $script:SelfJob = Start-Job -ScriptBlock {
         param($appDir, $scriptDir)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -596,8 +643,8 @@ function Start-SelfUpdateJob {
         $asset = $rel.assets | Where-Object { $_.name -match '^setup-apps-.*\.zip$' } | Select-Object -First 1
         if (-not $asset) { throw 'Kein setup-apps-*.zip im neuesten Release.' }
         $version = $rel.tag_name -replace '^v', ''
-        $base = if ($appDir) { $appDir } else { $scriptDir }
-        $staging = Join-Path $base "_staging\setup-apps-$version"
+        $base = if ($appDir) { $appDir } else { Join-Path $scriptDir '..\setup-apps-Cache' }
+        $staging = Join-Path $base "staging\setup-apps-$version"
         if (-not (Test-Path (Join-Path $staging 'Setup-Apps.ps1'))) {
             $tmp = Join-Path $env:TEMP ("setup-apps-update-" + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -690,6 +737,7 @@ function Get-State {
 }
 
 function Save-State($state) {
+    New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     $state | ConvertTo-Json -Depth 5 | Set-Content -Path $StateFile -Encoding UTF8
 }
 
@@ -1194,6 +1242,7 @@ function Add-SoftwareInteractive([string]$link) {
             Channel = $_.Channel; TagFilter = $_.TagFilter; Exe = $_.Exe; Description = $_.Description
         }
     }) + $row
+    New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     $all | Export-Csv -Path $LocalList -NoTypeInformation -Encoding UTF8
     Show-SafeColorText "Aufgenommen: $name ($repo) in $LocalList" -Color Ok
     return $row

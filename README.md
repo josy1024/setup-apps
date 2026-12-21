@@ -69,6 +69,20 @@ Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
             Programs\Portable Apps\Setup-Apps Script.lnk  (opens this script's menu)
 ```
 
+## Folders
+
+Program, settings and cache are kept separate, never mixed:
+
+| What | Where |
+|---|---|
+| Program | `C:\Setup\app\setup-apps` (package files only) |
+| Settings | `%APPDATA%\setup-apps` (`setup-apps.config.json`, `apps.local.csv`, `apps.state.json`); if a config exists in `C:\Setup\app\setup-apps-Config` that shared folder is used instead, so an elevated updater task finds it. Override with `SETUP_APPS_CONFIG_DIR`. |
+| Cache/temp | `C:\Setup\app\setup-apps-Cache` (list cache, downloads, self-update staging) |
+| Apps | `C:\Setup\app\<App>-<version>` plus junction |
+
+Old settings in the program or app folder are copied to the settings folder
+once, never deleted.
+
 ## Menu
 
 Max 7 entries per level, status table always on top:

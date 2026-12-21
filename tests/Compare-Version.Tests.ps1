@@ -6,7 +6,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -182,7 +182,7 @@ Describe 'Selbst-Update' {
     }
 }
 
-Describe 'Get-DefaultAppDirFromPath' {
+Describe 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv' {
     It 'flache Installation: Zielordner ist der Elternordner' {
         Get-DefaultAppDirFromPath 'C:\Setup\app\setup-apps' $false | Should -Be 'C:\Setup\app'
     }
@@ -194,5 +194,25 @@ Describe 'Get-DefaultAppDirFromPath' {
     }
     It 'sonst Skriptordner selbst' {
         Get-DefaultAppDirFromPath 'D:\Tools\portable' $false | Should -Be 'D:\Tools\portable'
+    }
+}
+
+Describe 'Get-ConfigDirFromEnv' {
+    It 'Default ist AppData, nie Programmordner' {
+        Get-ConfigDirFromEnv '' 'C:\Users\j\AppData\Roaming' 'C:\Setup\app\setup-apps-Config' $false $false |
+            Should -Be 'C:\Users\j\AppData\Roaming\setup-apps'
+    }
+    It 'existierende Shared-Config gewinnt (elevated Task)' {
+        Get-ConfigDirFromEnv '' 'C:\Users\admin\AppData\Roaming' 'C:\Setup\app\setup-apps-Config' $false $true |
+            Should -Be 'C:\Setup\app\setup-apps-Config'
+    }
+    It 'AppData-Config gewinnt gegen Shared' {
+        Get-ConfigDirFromEnv '' 'C:\Users\j\AppData\Roaming' 'C:\Setup\app\setup-apps-Config' $true $true |
+            Should -Be 'C:\Users\j\AppData\Roaming\setup-apps'
+    }
+    It 'Override und kein AppData' {
+        Get-ConfigDirFromEnv 'D:\cfg' 'C:\x' 'C:\Setup\app\setup-apps-Config' $true $true | Should -Be 'D:\cfg'
+        Get-ConfigDirFromEnv '' '' 'C:\Setup\app\setup-apps-Config' $false $false |
+            Should -Be 'C:\Setup\app\setup-apps-Config'
     }
 }
