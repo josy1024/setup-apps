@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>setup-apps — portable apps from GitHub releases, no admin rights</title>
+<meta name="description" content="Install and update portable apps from GitHub releases, no admin rights needed. Simple CSV list, text menu, PowerShell.">
+<style>
+  :root{
+    --bg:#ffffff; --fg:#1a1d21; --muted:#5b6470; --card:#f4f6f8; --border:#dde3e9;
+    --accent:#0969da; --accent-fg:#ffffff; --code-bg:#0d1117; --code-fg:#e6edf3;
+    --chip:#e8f1fc; --chip-fg:#0a4d9e;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0d1117; --fg:#e6edf3; --muted:#9aa7b4; --card:#151b23; --border:#2a333f;
+      --accent:#2f81f7; --chip:#12283f; --chip-fg:#7db8ff;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font:16px/1.55 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  main{max-width:880px;margin:0 auto;padding:0 20px 64px}
+  header{padding:64px 0 8px;text-align:center}
+  h1{font-size:2.6rem;margin:0 0 8px;letter-spacing:-.02em}
+  h1 .mono{font-family:ui-monospace,Consolas,monospace}
+  .tagline{font-size:1.15rem;color:var(--muted);max-width:620px;margin:0 auto 24px}
+  .buttons{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:10px 20px;border-radius:8px;text-decoration:none;
+    font-weight:600;border:1px solid var(--border);color:var(--fg);background:var(--card)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+  .btn:hover{filter:brightness(1.07)}
+  h2{font-size:1.45rem;margin:48px 0 14px;letter-spacing:-.01em}
+  p{margin:10px 0}
+  .muted{color:var(--muted)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 18px}
+  .card h3{margin:0 0 6px;font-size:1.02rem}
+  .card p{margin:0;color:var(--muted);font-size:.94rem}
+  .code{position:relative;background:var(--code-bg);color:var(--code-fg);border-radius:12px;
+    padding:16px 18px;overflow-x:auto}
+  .code pre{margin:0;font:14px/1.6 ui-monospace,Consolas,monospace;white-space:pre}
+  .copy{position:absolute;top:10px;right:10px;background:#21262d;color:#e6edf3;
+    border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:.8rem}
+  .copy:hover{background:#30363d}
+  table{width:100%;border-collapse:collapse;font-size:.95rem}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:.9em;
+    background:var(--card);border:1px solid var(--border);border-radius:5px;padding:1px 5px}
+  .code code{background:none;border:none;padding:0}
+  .chip{display:inline-block;background:var(--chip);color:var(--chip-fg);border-radius:999px;
+    padding:1px 9px;font-size:.78rem;font-weight:600;white-space:nowrap}
+  a{color:var(--accent)}
+  footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--border);
+    color:var(--muted);font-size:.9rem;text-align:center}
+  @media (max-width:560px){ h1{font-size:2rem} header{padding-top:40px} }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><span class="mono">setup-apps</span></h1>
+    <p class="tagline">Install and update portable apps from GitHub releases,
+      no admin rights needed. Simple CSV list, text menu, PowerShell.</p>
+    <div class="buttons">
+      <a class="btn primary" href="https://github.com/josy1024/setup-apps">View on GitHub</a>
+      <a class="btn" href="https://github.com/josy1024/setup-apps/blob/main/apps.csv">The app list (apps.csv)</a>
+    </div>
+    <p class="muted" style="margin-top:16px">Windows 10/11 · PowerShell 7 or Windows PowerShell 5.1 · MIT license</p>
+  </header>
+
+  <h2>Why</h2>
+  <div class="grid">
+    <div class="card"><h3>User only</h3>
+      <p>Refuses to run elevated. Everything lands in a folder you own, plus your own Start menu.</p></div>
+    <div class="card"><h3>One list</h3>
+      <p>A CSV file in the repo, so every PC checks the same list online. Add your own apps locally on top.</p></div>
+    <div class="card"><h3>Real version checks</h3>
+      <p>Newest release from the GitHub Releases API, compared by SemVer —
+        <code>3.0.0-beta1 &lt; 3.0.0-rc1 &lt; 3.0.0</code>.</p></div>
+    <div class="card"><h3>Verified downloads</h3>
+      <p>SHA256 from GitHub is checked when the release provides it.</p></div>
+    <div class="card"><h3>Side by side</h3>
+      <p>Every version gets its own folder, a junction always points to the current one.
+        Old versions stay until you prune them.</p></div>
+    <div class="card"><h3>Portable only</h3>
+      <p><code>.zip</code>, <code>.7z</code>, <code>.tar.*</code> or a single portable <code>.exe</code>.
+        Installers are not run on purpose.</p></div>
+  </div>
+
+  <h2>Quick start</h2>
+  <div class="code">
+    <button class="copy" data-copy="cd C:\Setup\app&#10;git clone https://github.com/josy1024/setup-apps.git&#10;.\setup-apps\Setup-Apps.cmd">Copy</button>
+    <pre>cd C:\Setup\app
+git clone https://github.com/josy1024/setup-apps.git
+.\setup-apps\Setup-Apps.cmd</pre>
+  </div>
+  <p>Or double-click <code>Setup-Apps.cmd</code>. Without git: download the repo as ZIP
+    and unpack it to <code>C:\Setup\app\setup-apps</code>.</p>
+  <p>On the first start the menu asks two things — the online app list
+    (Enter keeps this repo's <code>apps.csv</code>) and the target folder for the apps —
+    and saves them next to the script. The menu and messages are in German.</p>
+
+  <h2>Apps in the default list</h2>
+  <p class="muted" id="apps-note">Loaded live from <code>apps.csv</code> in the repo, so this table is always current.</p>
+  <table>
+    <thead><tr><th>App</th><th>Description</th><th>Channel</th><th>Source</th></tr></thead>
+    <tbody id="apps">
+      <tr><td>FreeCAD</td><td>Parametric CAD (stable releases only; no weeklies)</td>
+        <td><span class="chip">stable</span></td><td>FreeCAD/FreeCAD</td></tr>
+      <tr><td>PrusaSlicer</td><td>PrusaSlicer 3.x including alpha/beta</td>
+        <td><span class="chip">pre</span></td><td>prusa3d/PrusaSlicer</td></tr>
+      <tr><td>audiosynth</td><td>Keyboard audio player (newest release)</td>
+        <td><span class="chip">pre</span></td><td>josy1024/audiosynth</td></tr>
+      <tr><td>OpenSCAD</td><td>OpenSCAD newest incl. RC (last stable is 2021.01)</td>
+        <td><span class="chip">pre</span></td><td>openscad/openscad</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Everyday use</h2>
+  <div class="code">
+    <button class="copy" data-copy=".\Setup-Apps.ps1 -List&#10;.\Setup-Apps.ps1 -Update&#10;.\Setup-Apps.ps1 -Install FreeCAD,OpenSCAD -DryRun">Copy</button>
+    <pre>.\Setup-Apps.ps1 -List                              show status, change nothing
+.\Setup-Apps.ps1 -Update                            install missing and outdated
+.\Setup-Apps.ps1 -Install FreeCAD,OpenSCAD -DryRun  only show what would happen</pre>
+  </div>
+  <p>Unattended, e.g. as a weekly scheduled task — as your user, not elevated:</p>
+  <div class="code">
+    <button class="copy" data-copy="pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update">Copy</button>
+    <pre>pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update</pre>
+  </div>
+  <p>All parameters, the CSV format and how the version check works are in the
+    <a href="https://github.com/josy1024/setup-apps#readme">README</a>.</p>
+
+  <h2>Add your own app</h2>
+  <p>One line in <code>apps.csv</code> (for everyone) or <code>apps.local.csv</code> (only this PC):</p>
+  <div class="code">
+    <pre>Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description
+PrusaSlicer,github,prusa3d/PrusaSlicer,\.zip$,pre,^version_3\.,PrusaSlicer.exe,PrusaSlicer 3.x</pre>
+  </div>
+  <p>Look at the file names on the project's GitHub releases page, write a regex that
+    matches only the Windows download, then check with <code>-List</code> and
+    <code>-Install &lt;Name&gt; -DryRun</code>.</p>
+
+  <footer>
+    <p><a href="https://github.com/josy1024/setup-apps">josy1024/setup-apps</a> ·
+      MIT license — the apps installed by setup-apps keep their own licenses.</p>
+  </footer>
+</main>
+
+<script>
+// Refresh the app table from the repo's apps.csv; the static rows above stay as fallback.
+(function () {
+  function parseCsv(text) {
+    var rows = [], row = [], field = '', quoted = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (quoted) {
+        if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false; }
+        else field += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ',') { row.push(field); field = ''; }
+      else if (c === '\n' || c === '\r') {
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        row.push(field); field = ''; rows.push(row); row = [];
+      } else field += c;
+    }
+    if (field !== '' || row.length) { row.push(field); rows.push(row); }
+    return rows;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  fetch('https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv')
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+    .then(function (text) {
+      var rows = parseCsv(text).filter(function (r) {
+        return r.length > 1 && r[0] && r[0] !== 'Name' && r[0].charAt(0) !== '#';
+      });
+      if (!rows.length) return;
+      document.getElementById('apps').innerHTML = rows.map(function (r) {
+        // Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description
+        return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[7]) + '</td>' +
+          '<td><span class="chip">' + esc(r[4]) + '</span></td><td>' + esc(r[2]) + '</td></tr>';
+      }).join('');
+    })
+    .catch(function () {
+      document.getElementById('apps-note').textContent =
+        'From apps.csv in the repo (live refresh failed, showing the list as of the last page update).';
+    });
+
+  document.querySelectorAll('.copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(function () {
+        btn.textContent = 'Copied';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>
