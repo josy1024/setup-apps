@@ -11,6 +11,13 @@ Simple CSV list, text menu, PowerShell.
 irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex
 ```
 
+> Upgrading from a version before 1.1.0? Run the install line above once, or
+> `-SelfUpdate` in the old version, before using menu updates or an elevated
+> `-Update` task. Old versions do not know the setup-apps row in `apps.csv`
+> yet and would install it as a normal app next to the flat install instead
+> of updating it. From 1.1.0 on, self-update is staged with restart.
+
+
 That downloads the package ZIP from the latest release, installs to
 `C:\Setup\app\setup-apps` and starts the menu.
 

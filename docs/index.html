@@ -106,6 +106,11 @@
     the package is staged in the background, applied after exit, and the menu
     restarts. Menu <code>[6] Wartung &gt; [2]</code> (hotkey <code>s</code>) or
     <code>-SelfUpdate</code> does it on demand.</p>
+  <p><strong>Upgrading from before 1.1.0?</strong> Run the install line above
+    once, or <code>-SelfUpdate</code> in the old version, before using menu
+    updates or an elevated <code>-Update</code> task. Old versions do not know
+    the setup-apps row in the app list yet and would install it next to the
+    flat install instead of updating it.</p>
   <p>On the first start the menu asks two things — the online app list
     (Enter keeps this repo's <code>apps.csv</code>) and the target folder for the apps —
     and saves them next to the script. The menu and messages are in German.</p>
