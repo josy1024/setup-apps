@@ -170,6 +170,10 @@ Invoke-Pester .\tests
 
 Needs [Pester 5](https://pester.dev) (`Install-Module Pester -Scope CurrentUser`).
 
+CI ([.github/workflows/test.yml](.github/workflows/test.yml)) runs the same tests on
+GitHub on every push to `main` and every pull request: parse check plus Pester on
+`windows-latest`, once with PowerShell 7 (`pwsh`) and once with Windows PowerShell 5.1.
+
 ## Requirements
 
 - Windows 10/11, PowerShell 7 (`pwsh`) or Windows PowerShell 5.1
