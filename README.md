@@ -59,24 +59,28 @@ Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
 
 ## Menu
 
+Max 7 entries per level, status table always on top:
+
 ```
-  [1] Updates + fehlende installieren      install missing and outdated apps
-  [2] Apps auswählen und installieren      tick apps ([x]) and install
-  [3] Alle installieren / neu verknüpfen   all apps, with confirmation
-  [4] Status neu prüfen                    query versions again
-  [5] Alte Versionen aufräumen             delete old versions, keep N
-  [6] Probelauf (DryRun)                   only show what would happen
-  [7] Startmenü-Verknüpfungen              on/off
-  [8] Eigene Apps (apps.local.csv)         edit your own list in Notepad
-  [a] Neue Software hinzufügen             paste a GitHub link, pick the asset
-  [l] Eigene Weblisten verwalten           custom app lists by weblink
-  [9] Ordner öffnen                        open the target folder
-  [e] Einrichtung ändern                   online list, target folder
-  [s] setup-apps selbst aktualisieren      self-update from the release package
+  [1] Updates + fehlende installieren (n)   install missing and outdated apps
+  [2] Apps installieren >                   select apps / install all
+  [3] Software & Listen >                   add software by GitHub link,
+                                            custom web lists, apps.local.csv,
+                                            online list / setup
+  [4] Status neu prüfen                     query versions again
+  [5] Einstellungen >                       DryRun, Start menu shortcuts,
+                                            versions to keep, target folder
+  [6] Wartung >                             prune old versions, self-update,
+                                            open target folder
   [q] Beenden
 ```
 
-The `Liste` column shows which list an app came from (`online`, `custom`, `lokal`). Status per app: `fehlt` (missing), `Update`, `aktuell` (current), `neuer` (installed is newer than the list's newest; left alone by updates).
+Submenus go back with `[z]` or Enter. The old hotkeys `a` (add software),
+`l` (custom web lists), `e` (setup) and `s` (self-update) still work in the
+main menu. The `Liste` column shows which list an app came from (`online`,
+`custom`, `lokal`). Status per app: `fehlt` (missing), `Update`, `aktuell`
+(current), `neuer` (installed is newer than the list's newest; left alone by
+updates).
 
 ## Parameters
 

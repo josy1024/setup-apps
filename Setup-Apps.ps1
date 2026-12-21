@@ -986,100 +986,185 @@ function Show-CustomLists {
     }
 }
 
+# --- Menü, max. 7 Einträge je Ebene ------------------------------------------
+# Hauptmenü: [1] Updates, [2] Apps, [3] Software & Listen, [4] Status,
+# [5] Einstellungen, [6] Wartung, [q] Beenden. Alte Hotkeys a/l/e/s gehen weiter.
+function Write-MenuHeader([string]$breadcrumb) {
+    Clear-Screen
+    Write-Host '==========================================================' -ForegroundColor DarkCyan
+    Write-Host '  setup-apps  -  Portable Apps in ' -NoNewline; Write-Host $AppDir -ForegroundColor White
+    if ($breadcrumb) { Write-Host "  setup-apps > $breadcrumb" -ForegroundColor Cyan }
+    Write-ListInfo
+    Write-Host '==========================================================' -ForegroundColor DarkCyan
+    Write-Host ''
+    Write-StatusTable $script:MenuRows $null
+    Write-Host ''
+}
+
+function Update-MenuRows {
+    $script:MenuRows = @(Get-StatusRows $script:MenuApps $script:MenuState)
+}
+
+function Invoke-MenuInstall($sel) {
+    if (@($sel).Count -eq 0) { return }
+    [void](Invoke-Install @($sel) $script:MenuState)
+    if (-not $script:DryRun) { Update-MenuRows }
+    Wait-Enter
+}
+
+function Invoke-MenuAddSoftware {
+    $added = Add-SoftwareInteractive ''
+    if ($added) {
+        $script:MenuApps = Import-AppList
+        Update-MenuRows
+        $sel = @($script:MenuRows | Where-Object { $_.Name -eq $added.Name })
+        if ($sel.Count -gt 0 -and (Read-Host "$($added.Name) jetzt installieren? (j/n)").Trim().ToLower() -eq 'j') {
+            [void](Invoke-Install $sel $script:MenuState)
+            if (-not $script:DryRun) { Update-MenuRows }
+        }
+    }
+    Wait-Enter
+}
+
+function Invoke-MenuEditLocal {
+    if (-not (Test-Path $LocalList)) {
+        $header = (Get-Content $RepoList -TotalCount 1 -ErrorAction SilentlyContinue)
+        if (-not $header) { $header = 'Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description' }
+        Set-Content -Path $LocalList -Value $header -Encoding UTF8
+    }
+    Start-Process notepad.exe -ArgumentList "`"$LocalList`"" -Wait
+    $script:MenuApps = Import-AppList
+    Update-MenuRows
+}
+
+function Invoke-MenuConfigure {
+    [void](Invoke-FirstStart (Read-Config))
+    Write-Host 'Bitte setup-apps neu starten, damit die Einstellungen greifen.' -ForegroundColor Yellow
+    Wait-Enter
+    $script:MenuExit = $true
+}
+
+function Show-AppsMenu {
+    while (-not $script:MenuExit) {
+        Write-MenuHeader 'Apps installieren'
+        Write-Host '  [1] Apps auswählen und installieren'
+        Write-Host '  [2] Alle installieren / neu verknüpfen'
+        Write-Host '  [z] Zurück'
+        Write-Host ''
+        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        switch ($choice) {
+            '1' { Invoke-MenuInstall @(Select-Apps $script:MenuRows) }
+            '2' {
+                if ((Read-Host 'Wirklich alle installieren? (j/n)').Trim().ToLower() -eq 'j') {
+                    Invoke-MenuInstall $script:MenuRows
+                }
+            }
+            { $_ -in 'z', 'q', '' } { return }
+            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+    }
+}
+
+function Show-SoftwareMenu {
+    while (-not $script:MenuExit) {
+        Write-MenuHeader 'Software & Listen'
+        Write-Host '  [1] Neue Software hinzufügen (GitHub-Link einfügen)'
+        Write-Host "  [2] Eigene Weblisten verwalten ($($script:CustomLists.Count))"
+        Write-Host '  [3] Eigene Apps (apps.local.csv) bearbeiten'
+        Write-Host '  [4] Online-Liste / Einrichtung ändern'
+        Write-Host '  [z] Zurück'
+        Write-Host ''
+        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        switch ($choice) {
+            '1' { Invoke-MenuAddSoftware }
+            '2' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
+            '3' { Invoke-MenuEditLocal }
+            '4' { Invoke-MenuConfigure }
+            { $_ -in 'z', 'q', '' } { return }
+            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+    }
+}
+
+function Show-SettingsMenu {
+    while (-not $script:MenuExit) {
+        Write-MenuHeader 'Einstellungen'
+        Write-Host '  [1] Probelauf (DryRun): ' -NoNewline; if ($script:DryRun) { Write-Host 'AN' -ForegroundColor Yellow } else { Write-Host 'aus' }
+        Write-Host '  [2] Startmenü-Verknüpfungen: ' -NoNewline; if ($script:NoShortcut) { Write-Host 'aus' -ForegroundColor Yellow } else { Write-Host 'an' }
+        Write-Host "  [3] Versionen je App behalten: $Keep"
+        Write-Host '  [4] Zielordner / Einrichtung ändern'
+        Write-Host '  [z] Zurück'
+        Write-Host ''
+        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        switch ($choice) {
+            '1' { $script:DryRun = -not $script:DryRun }
+            '2' { $script:NoShortcut = -not $script:NoShortcut; if (-not $script:NoShortcut) { Set-ScriptShortcut } }
+            '3' {
+                $k = Read-Host "Wie viele Versionen je App behalten? (Enter = $Keep)"
+                if ($k -match '^\d+$' -and [int]$k -ge 1) { $script:Keep = [int]$k }
+            }
+            '4' { Invoke-MenuConfigure }
+            { $_ -in 'z', 'q', '' } { return }
+            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+    }
+}
+
+function Show-MaintenanceMenu {
+    while (-not $script:MenuExit) {
+        Write-MenuHeader 'Wartung'
+        Write-Host "  [1] Alte Versionen aufräumen (behalten: $Keep)"
+        Write-Host '  [2] setup-apps selbst aktualisieren (Release-Paket)'
+        Write-Host "  [3] Ordner $AppDir öffnen"
+        Write-Host '  [z] Zurück'
+        Write-Host ''
+        $choice = (Read-Host 'Auswahl').Trim().ToLower()
+        switch ($choice) {
+            '1' { Invoke-Prune $script:MenuApps $script:MenuState; Wait-Enter }
+            '2' { Invoke-SelfUpdate; Wait-Enter }
+            '3' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
+            { $_ -in 'z', 'q', '' } { return }
+            default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
+        }
+    }
+}
+
 function Show-Menu($apps, $state) {
-    $rows = @(Get-StatusRows $apps $state)
-    while ($true) {
-        Clear-Screen
-        Write-Host '==========================================================' -ForegroundColor DarkCyan
-        Write-Host '  setup-apps  -  Portable Apps in ' -NoNewline; Write-Host $AppDir -ForegroundColor White
-        Write-ListInfo
-        Write-Host '==========================================================' -ForegroundColor DarkCyan
-        Write-Host ''
-        Write-StatusTable $rows $null
-        $nUpd = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' }).Count
-        Write-Host ''
+    $script:MenuApps = $apps
+    $script:MenuState = $state
+    $script:MenuExit = $false
+    Update-MenuRows
+    while (-not $script:MenuExit) {
+        Write-MenuHeader ''
+        $nUpd = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' }).Count
         Write-Host "  [1] Updates + fehlende installieren ($nUpd)"
-        Write-Host '  [2] Apps auswählen und installieren'
-        Write-Host '  [3] Alle installieren / neu verknüpfen'
+        Write-Host '  [2] Apps installieren >'
+        Write-Host '  [3] Software & Listen >'
         Write-Host '  [4] Status neu prüfen'
-        Write-Host "  [5] Alte Versionen aufräumen (behalten: $Keep)"
-        Write-Host '  [6] Probelauf (DryRun): ' -NoNewline; if ($script:DryRun) { Write-Host 'AN' -ForegroundColor Yellow } else { Write-Host 'aus' }
-        Write-Host '  [7] Startmenü-Verknüpfungen: ' -NoNewline; if ($script:NoShortcut) { Write-Host 'aus' -ForegroundColor Yellow } else { Write-Host 'an' }
-        Write-Host '  [8] Eigene Apps (apps.local.csv) bearbeiten'
-        Write-Host '  [a] Neue Software hinzufügen (GitHub-Link einfügen)'
-        Write-Host "  [l] Eigene Weblisten verwalten ($($script:CustomLists.Count))"
-        Write-Host "  [9] Ordner $AppDir öffnen"
-        Write-Host '  [e] Einrichtung ändern (Online-Liste, Zielordner)'
-        Write-Host '  [s] setup-apps selbst aktualisieren (Release-Paket)'
+        Write-Host '  [5] Einstellungen >'
+        Write-Host '  [6] Wartung >'
         Write-Host '  [q] Beenden'
         Write-Host ''
         $choice = (Read-Host 'Auswahl').Trim().ToLower()
-        $changed = $false
         switch ($choice) {
             '1' {
-                $sel = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' })
-                if ($sel.Count -eq 0) { Write-Host 'Alles aktuell.' -ForegroundColor Green }
-                else { [void](Invoke-Install $sel $state); $changed = $true }
-                Wait-Enter
+                $sel = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' })
+                if ($sel.Count -eq 0) { Write-Host 'Alles aktuell.' -ForegroundColor Green; Wait-Enter }
+                else { Invoke-MenuInstall $sel }
             }
-            '2' {
-                $sel = @(Select-Apps $rows)
-                if ($sel.Count -gt 0) { [void](Invoke-Install $sel $state); $changed = $true; Wait-Enter }
-            }
-            '3' {
-                if ((Read-Host 'Wirklich alle installieren? (j/n)').Trim().ToLower() -eq 'j') {
-                    [void](Invoke-Install $rows $state); $changed = $true; Wait-Enter
-                }
-            }
-            '4' { $rows = @(Get-StatusRows $apps $state) }
-            '5' {
-                $k = Read-Host "Wie viele Versionen je App behalten? (Enter = $Keep)"
-                if ($k -match '^\d+$' -and [int]$k -ge 1) { $script:Keep = [int]$k }
-                Invoke-Prune $apps $state
-                Wait-Enter
-            }
-            '6' { $script:DryRun = -not $script:DryRun }
-            '7' { $script:NoShortcut = -not $script:NoShortcut; if (-not $script:NoShortcut) { Set-ScriptShortcut } }
-            '8' {
-                if (-not (Test-Path $LocalList)) {
-                    $header = (Get-Content $RepoList -TotalCount 1 -ErrorAction SilentlyContinue)
-                    if (-not $header) { $header = 'Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description' }
-                    Set-Content -Path $LocalList -Value $header -Encoding UTF8
-                }
-                Start-Process notepad.exe -ArgumentList "`"$LocalList`"" -Wait
-                $apps = Import-AppList
-                $rows = @(Get-StatusRows $apps $state)
-            }
-            'a' {
-                $added = Add-SoftwareInteractive ''
-                if ($added) {
-                    $apps = Import-AppList
-                    $rows = @(Get-StatusRows $apps $state)
-                    $sel = @($rows | Where-Object { $_.Name -eq $added.Name })
-                    if ($sel.Count -gt 0 -and (Read-Host "$($added.Name) jetzt installieren? (j/n)").Trim().ToLower() -eq 'j') {
-                        [void](Invoke-Install $sel $state); $changed = $true
-                    }
-                }
-                Wait-Enter
-            }
-            'l' {
-                Show-CustomLists
-                $apps = Import-AppList
-                $rows = @(Get-StatusRows $apps $state)
-            }
-            '9' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
-            'e' {
-                [void](Invoke-FirstStart (Read-Config))
-                Write-Host 'Bitte setup-apps neu starten, damit die Einstellungen greifen.' -ForegroundColor Yellow
-                Wait-Enter
-                return
-            }
+            '2' { Show-AppsMenu }
+            '3' { Show-SoftwareMenu }
+            '4' { Update-MenuRows }
+            '5' { Show-SettingsMenu }
+            '6' { Show-MaintenanceMenu }
+            'a' { Invoke-MenuAddSoftware }
+            'l' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
+            'e' { Invoke-MenuConfigure }
             's' { Invoke-SelfUpdate; Wait-Enter }
             'q' { return }
             ''  { }
             default { Write-Host "Unbekannte Auswahl: $choice" -ForegroundColor Red; Start-Sleep -Seconds 1 }
         }
-        if ($changed -and -not $script:DryRun) { $rows = @(Get-StatusRows $apps $state) }
     }
 }
 
