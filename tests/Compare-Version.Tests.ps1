@@ -141,7 +141,7 @@ Describe 'ConvertTo-AppRows' {
     }
 }
 
-Describe 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText' {
+Describe 'Select-PackageAsset' {
     It 'findet das setup-apps-Paket-ZIP im Release' {
         $assets = @(
             [pscustomobject]@{ name = 'Source code.zip' }
