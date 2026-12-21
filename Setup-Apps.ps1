@@ -6,7 +6,14 @@
   Liest eine App-Liste (CSV), prüft je App die neueste Version (GitHub Releases API),
   vergleicht nach SemVer und installiert portable nach <AppDir>\<Name>-<Version>\.
   Eine Junction <AppDir>\<Name> zeigt auf die aktuelle Version, im Startmenü (Benutzer)
-  liegt eine Verknüpfung unter "Portable Apps".
+  liegt eine Verknüpfung unter "Portable Apps", dazu der Eintrag "Setup-Apps Script"
+  für dieses Skript selbst.
+
+  Erhöht läuft das Skript nur mit -AllowElevated (Alias -AllowAdmin), gedacht für die
+  Integration in einen System-Updater (z.B. RelaxedIT.Update.Task). Erhöht werden keine
+  Startmenü-Verknüpfungen angelegt, sie würden im Profil des erhöhten Kontos landen
+  statt beim Benutzer; der Eintrag "Setup-Apps Script" entsteht beim nächsten
+  normalen Lauf.
 
   Woher die App-Liste kommt (in dieser Reihenfolge):
     1. Online-Liste: -ListUrl / -Repo, sonst aus setup-apps.config.json,
@@ -42,6 +49,7 @@
   .\Setup-Apps.ps1 -LocalOnly               # ohne Online-Liste
   .\Setup-Apps.ps1 -Configure               # Einrichtung erneut
   .\Setup-Apps.ps1 -SelfUpdate              # Skript per git pull aktualisieren
+  .\Setup-Apps.ps1 -Update -AllowElevated   # System-Updater-Task, erhöht, ohne Startmenü
 #>
 [CmdletBinding()]
 param(
@@ -60,7 +68,7 @@ param(
     [switch]$LocalOnly,
     [switch]$Configure,
     [switch]$SelfUpdate,
-    [switch]$AllowAdmin
+    [Alias('AllowAdmin')][switch]$AllowElevated
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,10 +83,15 @@ $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $
 
 # --- nur als Benutzer --------------------------------------------------------
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and -not $AllowAdmin) {
+$script:Elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($script:Elevated -and -not $AllowElevated) {
     Write-Host 'Dieses Skript ist für Portable Apps und läuft nur als normaler Benutzer (nicht "Als Administrator").' -ForegroundColor Red
-    Write-Host 'Bitte in einem normalen Terminal starten (oder bewusst mit -AllowAdmin).'
+    Write-Host 'Bitte in einem normalen Terminal starten (oder bewusst mit -AllowElevated, z.B. aus einem System-Updater-Task).'
     exit 1
+}
+if ($script:Elevated) {
+    Write-Host 'Erhöht gestartet (-AllowElevated): Startmenü-Verknüpfungen werden übersprungen,' -ForegroundColor Yellow
+    Write-Host 'sie würden im Profil des erhöhten Kontos landen statt beim Benutzer.' -ForegroundColor Yellow
 }
 
 # --- Konfiguration -----------------------------------------------------------
@@ -153,7 +166,7 @@ function Invoke-FirstStart($cfg) {
 }
 
 $config = Read-Config
-if ($Interactive -and ($Configure -or -not $config) -and -not ($AppDir -or $ListUrl -or $Repo -or $LocalOnly)) {
+if ($Interactive -and -not $script:Elevated -and ($Configure -or -not $config) -and -not ($AppDir -or $ListUrl -or $Repo -or $LocalOnly)) {
     $config = Invoke-FirstStart $config
 }
 
@@ -421,6 +434,11 @@ function Set-Junction([string]$link, [string]$target) {
     return $true
 }
 
+# Verknüpfungen nur als Benutzer: erhöht würden sie im falschen Profil landen
+function Test-ShortcutAllowed([bool]$elevated, [bool]$noShortcut) {
+    return (-not $elevated -and -not $noShortcut)
+}
+
 function Set-Shortcut($app, [string]$baseDir) {
     $exe = $null
     if ($app.Exe) {
@@ -444,6 +462,26 @@ function Set-Shortcut($app, [string]$baseDir) {
     Write-Host "  Verknüpfung: $lnk"
 }
 
+# Startmenü-Eintrag für das Skript selbst: Programme\Portable Apps\Setup-Apps Script
+function Set-ScriptShortcut {
+    if (-not (Test-ShortcutAllowed $script:Elevated $NoShortcut)) { return }
+    $cmd = Join-Path $ScriptDir 'Setup-Apps.cmd'
+    if (-not (Test-Path $cmd)) { return }
+    $lnk = Join-Path $StartMenu 'Setup-Apps Script.lnk'
+    if ($DryRun) { Write-Host "[DryRun] würde Startmenü-Eintrag anlegen: $lnk"; return }
+    if (-not (Test-Path $StartMenu)) { New-Item -ItemType Directory -Path $StartMenu | Out-Null }
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($lnk)
+    $changed = ($sc.TargetPath -ne $cmd)
+    $sc.TargetPath = $cmd
+    $sc.WorkingDirectory = $ScriptDir
+    $sc.Description = 'setup-apps: Portable Apps installieren und aktualisieren'
+    $icon = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path $icon) { $sc.IconLocation = "$icon,0" }
+    $sc.Save()
+    if ($changed) { Write-Host "Verknüpfung: $lnk" }
+}
+
 function Install-App($app, $latest, $state) {
     $folder = "$($app.Name)-$($latest.Version)"
     $dest = Join-Path $AppDir $folder
@@ -461,7 +499,10 @@ function Install-App($app, $latest, $state) {
     $link = Join-Path $AppDir $app.Name
     $base = $dest
     if (Set-Junction $link $dest) { $base = $link; Write-Host "  Junction: $link -> $folder" }
-    if (-not $NoShortcut) { Set-Shortcut $app $base }
+    if (Test-ShortcutAllowed $script:Elevated $NoShortcut) { Set-Shortcut $app $base }
+    elseif ($script:Elevated -and -not $NoShortcut) {
+        Write-Host '  Verknüpfung übersprungen (erhöht, falsches Profil).' -ForegroundColor DarkGray
+    }
 
     $prev = $state[$app.Name]
     $history = @()
@@ -634,7 +675,7 @@ function Show-Menu($apps, $state) {
                 Wait-Enter
             }
             '6' { $script:DryRun = -not $script:DryRun }
-            '7' { $script:NoShortcut = -not $script:NoShortcut }
+            '7' { $script:NoShortcut = -not $script:NoShortcut; if (-not $script:NoShortcut) { Set-ScriptShortcut } }
             '8' {
                 if (-not (Test-Path $LocalList)) {
                     $header = (Get-Content $RepoList -TotalCount 1 -ErrorAction SilentlyContinue)
@@ -666,6 +707,9 @@ if ($SelfUpdate) { Invoke-SelfUpdate; return }
 
 $apps  = Import-AppList
 $state = Get-State
+
+# Skript-Eintrag im Startmenü pflegen (nicht bei -List/-Prune, die nichts ändern)
+if (-not $List -and -not $Prune) { Set-ScriptShortcut }
 
 if ($Prune) { Invoke-Prune $apps $state; return }
 

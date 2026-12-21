@@ -4,7 +4,7 @@ BeforeAll {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl'
+        $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -43,5 +43,42 @@ Describe 'Resolve-ListUrl' {
         @{ In = 'https://example.org/apps.csv'; Out = 'https://example.org/apps.csv' }
     ) {
         Resolve-ListUrl $In | Should -Be $Out
+    }
+}
+
+Describe 'Test-ShortcutAllowed' {
+    It 'Benutzer ohne -NoShortcut: erlaubt' {
+        Test-ShortcutAllowed $false $false | Should -BeTrue
+    }
+    It 'erhöht (System-Updater): keine Verknüpfungen ins falsche Profil' {
+        Test-ShortcutAllowed $true $false | Should -BeFalse
+    }
+    It '-NoShortcut: keine Verknüpfungen' {
+        Test-ShortcutAllowed $false $true | Should -BeFalse
+        Test-ShortcutAllowed $true $true | Should -BeFalse
+    }
+}
+
+Describe 'Parameter -AllowElevated' {
+    It 'existiert, -AllowAdmin bleibt Alias' {
+        $script = Join-Path $PSScriptRoot '..\Setup-Apps.ps1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
+        $param = $ast.ParamBlock.Parameters |
+            Where-Object { $_.Name.VariablePath.UserPath -eq 'AllowElevated' }
+        $param | Should -Not -BeNullOrEmpty
+        $aliases = $param.Attributes |
+            Where-Object { $_.TypeName.Name -eq 'Alias' } |
+            ForEach-Object { $_.PositionalArguments.Value }
+        $aliases | Should -Contain 'AllowAdmin'
+    }
+    It 'Set-ScriptShortcut (Startmenü-Eintrag Setup-Apps Script) existiert' {
+        $script = Join-Path $PSScriptRoot '..\Setup-Apps.ps1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
+        $fn = $ast.FindAll({
+            $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $args[0].Name -eq 'Set-ScriptShortcut'
+        }, $true)
+        $fn.Count | Should -Be 1
+        $fn[0].Extent.Text | Should -Match 'Setup-Apps Script\.lnk'
     }
 }
