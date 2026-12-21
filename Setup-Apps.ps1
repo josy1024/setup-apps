@@ -825,7 +825,7 @@ function ConvertTo-AssetPattern([string]$assetName, [string]$version) {
         return (($parts | ForEach-Object { [regex]::Escape($_) }) -join '.*') + '$'
     }
     $pattern = [regex]::Escape($name)
-    $pattern = [regex]::Replace($pattern, '\d+(\\\.\d+)+', '.*', 1)
+    $pattern = ([regex]'\d+(\\.\d+)+').Replace($pattern, '.*', 1)
     return $pattern + '$'
 }
 
