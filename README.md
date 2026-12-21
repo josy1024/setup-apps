@@ -3,6 +3,17 @@
 Install and update portable apps from GitHub releases, no admin rights needed.
 Simple CSV list, text menu, PowerShell.
 
+**Website:** https://josy1024.github.io/setup-apps/
+
+**Easy installation** (PowerShell, no admin, no git):
+
+```powershell
+irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex
+```
+
+That downloads the package ZIP from the latest release, installs to
+`C:\Setup\app\setup-apps` and starts the menu.
+
 - **User only:** refuses to run elevated unless you pass `-AllowElevated` (for a system
   updater task). Everything lands in a folder you own plus your own Start menu, including
   a **Setup-Apps Script** entry for the script itself.
@@ -16,13 +27,10 @@ The menu and messages are in German.
 
 ## Quick start
 
-```powershell
-cd C:\Setup\app
-git clone https://github.com/josy1024/setup-apps.git
-.\setup-apps\Setup-Apps.cmd
-```
-
-Or double-click `Setup-Apps.cmd`. Without git: download the repo as ZIP and unpack it to `C:\Setup\app\setup-apps`.
+Easy installation line, see above. Alternatives: `git clone
+https://github.com/josy1024/setup-apps.git` into `C:\Setup\app`, or download
+`setup-apps-<version>.zip` from the [latest release](https://github.com/josy1024/setup-apps/releases/latest)
+and unpack it to `C:\Setup\app\setup-apps`. Then start `Setup-Apps.cmd`.
 
 On the **first start** the menu asks two things and saves them to `setup-apps.config.json` next to the script (not committed):
 
@@ -64,7 +72,7 @@ Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
   [l] Eigene Weblisten verwalten           custom app lists by weblink
   [9] Ordner öffnen                        open the target folder
   [e] Einrichtung ändern                   online list, target folder
-  [s] setup-apps selbst aktualisieren      git pull of this repo
+  [s] setup-apps selbst aktualisieren      self-update from the release package
   [q] Beenden
 ```
 
@@ -89,7 +97,7 @@ The `Liste` column shows which list an app came from (`online`, `custom`, `lokal
 | `-AddList <link>` | Add a custom app list by weblink (CSV URL, `owner/repo` or github.com link), stored in the config |
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
-| `-SelfUpdate` | `git pull` this repo |
+| `-SelfUpdate` | Update setup-apps itself from the latest release package ZIP (in a git checkout: `git pull`); config is preserved |
 | `-AllowElevated` | Allow running elevated, for integration in a system updater task (alias `-AllowAdmin`). Elevated runs create no Start menu shortcuts, they would land in the elevated account's profile; the Setup-Apps Script entry appears on the next normal run |
 
 Parameters win over `setup-apps.config.json`, which wins over the defaults.
@@ -191,7 +199,7 @@ GitHub on every push to `main` and every pull request: parse check plus Pester o
 
 - Windows 10/11, PowerShell 7 (`pwsh`) or Windows PowerShell 5.1
 - `tar.exe` and `curl.exe` (built into Windows 10 1803+)
-- `git` only for cloning and `-SelfUpdate`
+- `git` only if you clone or self-update inside a checkout; the package ZIP needs no git
 
 ## License
 

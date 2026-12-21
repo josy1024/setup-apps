@@ -5,7 +5,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -137,5 +137,16 @@ Describe 'ConvertTo-AppRows' {
     It 'leer oder Muell -> keine Apps (Cache bleibt gueltig)' {
         @(ConvertTo-AppRows '').Count | Should -Be 0
         @(ConvertTo-AppRows '<html>404</html>').Count | Should -Be 0
+    }
+}
+
+Describe 'Select-PackageAsset' {
+    It 'findet das setup-apps-Paket-ZIP im Release' {
+        $assets = @(
+            [pscustomobject]@{ name = 'Source code.zip' }
+            [pscustomobject]@{ name = 'setup-apps-1.0.0.zip' }
+        )
+        (Select-PackageAsset $assets).name | Should -Be 'setup-apps-1.0.0.zip'
+        Select-PackageAsset @() | Should -BeNullOrEmpty
     }
 }

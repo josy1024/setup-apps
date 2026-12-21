@@ -92,14 +92,18 @@
   </div>
 
   <h2>Quick start</h2>
+  <p>Easy installation, one line in PowerShell, no admin, no git. It downloads the
+    package ZIP from the latest release, installs to <code>C:\Setup\app\setup-apps</code>
+    and starts the menu:</p>
   <div class="code">
-    <button class="copy" data-copy="cd C:\Setup\app&#10;git clone https://github.com/josy1024/setup-apps.git&#10;.\setup-apps\Setup-Apps.cmd">Copy</button>
-    <pre>cd C:\Setup\app
-git clone https://github.com/josy1024/setup-apps.git
-.\setup-apps\Setup-Apps.cmd</pre>
+    <button class="copy" data-copy="irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex">Copy</button>
+    <pre>irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex</pre>
   </div>
-  <p>Or double-click <code>Setup-Apps.cmd</code>. Without git: download the repo as ZIP
-    and unpack it to <code>C:\Setup\app\setup-apps</code>.</p>
+  <p>Alternatives: <code>git clone https://github.com/josy1024/setup-apps.git</code> into
+    <code>C:\Setup\app</code>, or the <code>setup-apps-&lt;version&gt;.zip</code> package from the
+    <a href="https://github.com/josy1024/setup-apps/releases/latest">latest release</a>.
+    Updating setup-apps itself works the same way, menu <code>[s]</code> or
+    <code>-SelfUpdate</code> pulls the newest release package.</p>
   <p>On the first start the menu asks two things — the online app list
     (Enter keeps this repo's <code>apps.csv</code>) and the target folder for the apps —
     and saves them next to the script. The menu and messages are in German.</p>

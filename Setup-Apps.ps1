@@ -56,7 +56,7 @@
   .\Setup-Apps.ps1 -ListUrl https://example.org/apps.csv  # andere Liste (URL)
   .\Setup-Apps.ps1 -LocalOnly               # ohne Online-Liste
   .\Setup-Apps.ps1 -Configure               # Einrichtung erneut
-  .\Setup-Apps.ps1 -SelfUpdate              # Skript per git pull aktualisieren
+  .\Setup-Apps.ps1 -SelfUpdate              # selbst aktualisieren (Release-ZIP, im Checkout git pull)
   .\Setup-Apps.ps1 -Update -AllowElevated   # System-Updater-Task, erhöht, ohne Startmenü
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
@@ -390,15 +390,55 @@ function Import-AppList {
     return @($apps.Values)
 }
 
+# Paket-Asset eines Releases: setup-apps-<Version>.zip
+function Select-PackageAsset($assets) {
+    return @($assets | Where-Object { $_.name -match '^setup-apps-.*\.zip$' } | Select-Object -First 1)[0]
+}
+
+# Selbst aktualisieren: im Git-Checkout per git pull, sonst neuestes
+# Release-Paket (ZIP) herunterladen und die Skriptdateien ersetzen.
+# setup-apps.config.json bleibt immer erhalten.
 function Invoke-SelfUpdate {
-    if (-not (Test-Path (Join-Path $ScriptDir '.git'))) {
-        Write-Host "Kein Git-Checkout in $ScriptDir. Aktualisieren: Repo neu herunterladen oder mit git clonen." -ForegroundColor Yellow
-        return
+    if (Test-Path (Join-Path $ScriptDir '.git')) {
+        $git = Get-Command git -ErrorAction SilentlyContinue
+        if ($git) {
+            & $git.Source -C $ScriptDir pull --ff-only
+            if ($LASTEXITCODE -eq 0) { Write-Host 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -ForegroundColor Green }
+            return
+        }
     }
-    $git = Get-Command git -ErrorAction SilentlyContinue
-    if (-not $git) { Write-Host 'git ist nicht installiert.' -ForegroundColor Yellow; return }
-    & $git.Source -C $ScriptDir pull --ff-only
-    if ($LASTEXITCODE -eq 0) { Write-Host 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -ForegroundColor Green }
+    Write-Host 'Suche neuestes setup-apps-Paket ...' -ForegroundColor DarkGray
+    try {
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers (Get-GitHubHeaders)
+        $asset = Select-PackageAsset $rel.assets
+        if (-not $asset) { throw 'Kein setup-apps-*.zip im neuesten Release.' }
+        $tmp = Join-Path $env:TEMP ("setup-apps-update-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            $zip = Join-Path $tmp $asset.name
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers (Get-GitHubHeaders)
+            if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') {
+                $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+                if ($hash -ne $asset.digest.Substring(7).ToLower()) { throw 'SHA256 stimmt nicht, Update abgebrochen.' }
+            }
+            Expand-Archive -Path $zip -DestinationPath $tmp -Force
+            $src = $tmp
+            if (-not (Test-Path (Join-Path $src 'Setup-Apps.ps1'))) {
+                $inner = Get-ChildItem $tmp -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Setup-Apps.ps1') } | Select-Object -First 1
+                if (-not $inner) { throw 'Setup-Apps.ps1 im Paket nicht gefunden.' }
+                $src = $inner.FullName
+            }
+            Get-ChildItem $src | Where-Object { $_.Name -ne 'setup-apps.config.json' } | ForEach-Object {
+                Copy-Item $_.FullName -Destination $ScriptDir -Recurse -Force
+            }
+        } finally {
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "setup-apps $($rel.tag_name) installiert. Bitte neu starten, damit Änderungen greifen." -ForegroundColor Green
+    } catch {
+        Write-Host "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host 'Manuell: irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex'
+    }
 }
 
 
@@ -970,7 +1010,7 @@ function Show-Menu($apps, $state) {
         Write-Host "  [l] Eigene Weblisten verwalten ($($script:CustomLists.Count))"
         Write-Host "  [9] Ordner $AppDir öffnen"
         Write-Host '  [e] Einrichtung ändern (Online-Liste, Zielordner)'
-        Write-Host '  [s] setup-apps selbst aktualisieren (git pull)'
+        Write-Host '  [s] setup-apps selbst aktualisieren (Release-Paket)'
         Write-Host '  [q] Beenden'
         Write-Host ''
         $choice = (Read-Host 'Auswahl').Trim().ToLower()
