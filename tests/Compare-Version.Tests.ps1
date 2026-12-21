@@ -6,7 +6,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -179,5 +179,20 @@ Describe 'Selbst-Update' {
         $u | Should -Match 'Setup-Apps\.ps1'
         $u | Should -Match 'Restart'
         $u | Should -Not -Match 'setup-apps\.config\.json'
+    }
+}
+
+Describe 'Get-DefaultAppDirFromPath' {
+    It 'flache Installation: Zielordner ist der Elternordner' {
+        Get-DefaultAppDirFromPath 'C:\Setup\app\setup-apps' $false | Should -Be 'C:\Setup\app'
+    }
+    It 'Versionsordner: Zielordner ist der Elternordner' {
+        Get-DefaultAppDirFromPath 'C:\Setup\app\setup-apps-1.1.0' $false | Should -Be 'C:\Setup\app'
+    }
+    It 'Checkout: Zielordner ist der Elternordner' {
+        Get-DefaultAppDirFromPath 'C:\Setup\app\mein-checkout' $true | Should -Be 'C:\Setup\app'
+    }
+    It 'sonst Skriptordner selbst' {
+        Get-DefaultAppDirFromPath 'D:\Tools\portable' $false | Should -Be 'D:\Tools\portable'
     }
 }

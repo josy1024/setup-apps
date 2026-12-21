@@ -227,9 +227,19 @@ function Resolve-ListUrl([string]$value, [string]$branch = 'main') {
 }
 
 # Standard-Zielordner: liegt das Skript in einem Git-Checkout, dessen Elternordner, sonst der Skriptordner
+# Zielordner-Default: setup-apps wohnt in <AppDir>\setup-apps (flach) oder
+# <AppDir>\setup-apps-<Version>, Apps kommen daneben in <AppDir>.
+function Get-DefaultAppDirFromPath([string]$scriptDir, [bool]$hasGit) {
+    $leaf = Split-Path -Leaf $scriptDir
+    if ($hasGit -or $leaf -eq 'setup-apps' -or $leaf -match '^setup-apps-\d') {
+        $parent = Split-Path -Parent $scriptDir
+        if ($parent) { return $parent }
+    }
+    return $scriptDir
+}
+
 function Get-DefaultAppDir {
-    if (Test-Path (Join-Path $ScriptDir '.git')) { return (Split-Path -Parent $ScriptDir) }
-    return $ScriptDir
+    return (Get-DefaultAppDirFromPath $ScriptDir (Test-Path (Join-Path $ScriptDir '.git')))
 }
 
 function Read-Config {
