@@ -106,7 +106,7 @@ updates).
 | `-AddList <link>` | Add a custom app list by weblink (CSV URL, `owner/repo` or github.com link), stored in the config |
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
-| `-SelfUpdate` | Update setup-apps itself from the latest release package ZIP (in a git checkout: `git pull`); config is preserved |
+| `-SelfUpdate` | Update setup-apps itself: it is a row in `apps.csv`, the package ZIP is staged (SHA-checked), applied by a detached updater after process exit, then restart; config and `apps.local.csv` preserved; in a git checkout `git pull` |
 | `-Help` | Colored CLI help |
 | `-AllowElevated` | Allow running elevated, for integration in a system updater task (alias `-AllowAdmin`). Elevated runs create no Start menu shortcuts, they would land in the elevated account's profile; the Setup-Apps Script entry appears on the next normal run |
 

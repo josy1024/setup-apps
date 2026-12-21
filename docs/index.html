@@ -102,8 +102,10 @@
   <p>Alternatives: <code>git clone https://github.com/josy1024/setup-apps.git</code> into
     <code>C:\Setup\app</code>, or the <code>setup-apps-&lt;version&gt;.zip</code> package from the
     <a href="https://github.com/josy1024/setup-apps/releases/latest">latest release</a>.
-    Updating setup-apps itself works the same way, menu <code>[6] Wartung &gt; [2]</code> (hotkey <code>s</code>) or
-    <code>-SelfUpdate</code> pulls the newest release package.</p>
+    setup-apps itself is a row in the app list and updates like every app:
+    the package is staged in the background, applied after exit, and the menu
+    restarts. Menu <code>[6] Wartung &gt; [2]</code> (hotkey <code>s</code>) or
+    <code>-SelfUpdate</code> does it on demand.</p>
   <p>On the first start the menu asks two things — the online app list
     (Enter keeps this repo's <code>apps.csv</code>) and the target folder for the apps —
     and saves them next to the script. The menu and messages are in German.</p>

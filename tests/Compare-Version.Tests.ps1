@@ -6,7 +6,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -164,5 +164,20 @@ Describe 'RelaxedNight Farben' {
     It 'Plaintext bleibt vollstaendig (Farbe ist nur Verstaerker)' {
         $seg = @(@{ Text = '  [1] '; Color = 'Action' }, @{ Text = 'Updates'; Color = 'Text' }, @{ Text = ' (3)'; Color = 'Action' })
         Get-PlainText $seg | Should -Be '  [1] Updates (3)'
+    }
+}
+
+Describe 'Selbst-Update' {
+    It 'erkennt nur die eigene CSV-Zeile' {
+        Test-SelfApp ([pscustomobject]@{ Name = 'setup-apps'; Source = 'josy1024/setup-apps' }) | Should -BeTrue
+        Test-SelfApp ([pscustomobject]@{ Name = 'setup-apps'; Source = 'anderer/setup-apps' }) | Should -BeFalse
+        Test-SelfApp ([pscustomobject]@{ Name = 'FreeCAD'; Source = 'josy1024/setup-apps' }) | Should -BeFalse
+    }
+    It 'Updater wartet, kopiert Paketdateien, startet optional neu' {
+        $u = Get-SelfUpdaterScript
+        $u | Should -Match 'WaitPid'
+        $u | Should -Match 'Setup-Apps\.ps1'
+        $u | Should -Match 'Restart'
+        $u | Should -Not -Match 'setup-apps\.config\.json'
     }
 }

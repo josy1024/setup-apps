@@ -92,6 +92,7 @@ $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ConfigFile     = Join-Path $ScriptDir 'setup-apps.config.json'
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
+$script:Version = '1.1.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList -or $Help)
 
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
@@ -500,6 +501,132 @@ function Select-PackageAsset($assets) {
 # Selbst aktualisieren: im Git-Checkout per git pull, sonst neuestes
 # Release-Paket (ZIP) herunterladen und die Skriptdateien ersetzen.
 # setup-apps.config.json bleibt immer erhalten.
+# --- Selbst-Update: wie andere Apps in der CSV, aber gestaged + Neustart -----
+# setup-apps steht als Zeile in apps.csv und erscheint in der Status-Tabelle.
+# Installiert wird nie ins laufende Skript: Download/Entpacken geht in einen
+# Staging-Ordner (im Menü als Hintergrund-Job, non-blocking), ein abgesetzter
+# Updater wartet auf das Prozessende, tauscht die Dateien und startet neu.
+$script:SelfJob = $null
+$script:SelfStaged = $null
+
+function Test-SelfApp($app) {
+    return ($app -and $app.Name -eq 'setup-apps' -and $app.Source -eq 'josy1024/setup-apps')
+}
+
+function Get-SelfStagingDir([string]$version) {
+    $base = if ($AppDir) { $AppDir } else { $ScriptDir }
+    return (Join-Path $base "_staging\setup-apps-$version")
+}
+
+# Updater-Skript als Text, damit es testbar ist und ohne laufendes Skript geht
+function Get-SelfUpdaterScript {
+    return @'
+param([int]$WaitPid, [string]$Source, [string]$Target, [switch]$Restart)
+$deadline = (Get-Date).AddSeconds(120)
+while ((Get-Date) -lt $deadline) {
+    if (-not (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 250
+}
+foreach ($name in 'Setup-Apps.ps1', 'Setup-Apps.cmd', 'install.ps1', 'apps.csv', 'README.md', 'LICENSE') {
+    $src = Join-Path $Source $name
+    if (Test-Path $src) { Copy-Item $src -Destination (Join-Path $Target $name) -Force }
+}
+Remove-Item $Source -Recurse -Force -ErrorAction SilentlyContinue
+if ($Restart) { Start-Process (Join-Path $Target 'Setup-Apps.cmd') }
+'@
+}
+
+# Paket laden, SHA prüfen, ins Staging entpacken. Gibt Staging-Ordner zurück.
+function Stage-SelfUpdate($latest) {
+    $staging = Get-SelfStagingDir $latest.Version
+    if (Test-Path (Join-Path $staging 'Setup-Apps.ps1')) { return $staging }
+    $tmp = Join-Path $env:TEMP ("setup-apps-update-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    try {
+        $zip = Join-Path $tmp $latest.File
+        Invoke-WebRequest -Uri $latest.Url -OutFile $zip -UseBasicParsing -Headers (Get-GitHubHeaders)
+        if ($latest.Sha256) {
+            $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $latest.Sha256.ToLower()) { throw 'SHA256 stimmt nicht, Update abgebrochen.' }
+        }
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $src = $tmp
+        if (-not (Test-Path (Join-Path $src 'Setup-Apps.ps1'))) {
+            $inner = Get-ChildItem $tmp -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Setup-Apps.ps1') } | Select-Object -First 1
+            if (-not $inner) { throw 'Setup-Apps.ps1 im Paket nicht gefunden.' }
+            $src = $inner.FullName
+        }
+        New-Item -ItemType Directory -Path $staging -Force | Out-Null
+        Get-ChildItem $src | ForEach-Object { Copy-Item $_.FullName -Destination $staging -Recurse -Force }
+        return $staging
+    } finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Abgesetzten Updater starten; er wartet auf unser Prozessende.
+function Start-SelfApply([string]$staging, [bool]$restart) {
+    $updater = Join-Path $env:TEMP ("setup-apps-apply-" + [guid]::NewGuid().ToString('N') + '.ps1')
+    Set-Content -Path $updater -Value (Get-SelfUpdaterScript) -Encoding UTF8
+    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$ScriptDir`""
+    if ($restart) { $args += ' -Restart' }
+    Start-Process powershell.exe -ArgumentList $args -WindowStyle Hidden
+}
+
+# Hintergrund-Job: neuestes Release laden und stagen, Menü bleibt bedienbar.
+function Start-SelfUpdateJob {
+    if ($script:SelfJob -and $script:SelfJob.State -eq 'Running') { return }
+    if (Test-Path (Join-Path $ScriptDir '.git')) { Invoke-SelfUpdate; return }
+    $appDir = $AppDir; $scriptDir = $ScriptDir
+    $script:SelfJob = Start-Job -ScriptBlock {
+        param($appDir, $scriptDir)
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $headers = @{ 'User-Agent' = 'setup-apps' }
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers $headers
+        $asset = $rel.assets | Where-Object { $_.name -match '^setup-apps-.*\.zip$' } | Select-Object -First 1
+        if (-not $asset) { throw 'Kein setup-apps-*.zip im neuesten Release.' }
+        $version = $rel.tag_name -replace '^v', ''
+        $base = if ($appDir) { $appDir } else { $scriptDir }
+        $staging = Join-Path $base "_staging\setup-apps-$version"
+        if (-not (Test-Path (Join-Path $staging 'Setup-Apps.ps1'))) {
+            $tmp = Join-Path $env:TEMP ("setup-apps-update-" + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+            try {
+                $zip = Join-Path $tmp $asset.name
+                Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers $headers
+                if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') {
+                    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+                    if ($hash -ne $asset.digest.Substring(7).ToLower()) { throw 'SHA256 stimmt nicht, Update abgebrochen.' }
+                }
+                Expand-Archive -Path $zip -DestinationPath $tmp -Force
+                New-Item -ItemType Directory -Path $staging -Force | Out-Null
+                Get-ChildItem $tmp | Where-Object { $_.Name -ne $asset.name } |
+                    ForEach-Object { Copy-Item $_.FullName -Destination $staging -Recurse -Force }
+            } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        [pscustomobject]@{ Version = $version; Staging = $staging }
+    } -ArgumentList $appDir, $scriptDir
+    Show-SafeColorText 'setup-apps-Update wird im Hintergrund geladen, Menü bleibt bedienbar.' -Color Muted
+}
+
+# Job-Ergebnis abholen, wenn fertig. true = Update bereit zum Neustart.
+function Receive-SelfUpdateJob {
+    if (-not $script:SelfJob) { return $false }
+    if ($script:SelfJob.State -eq 'Running') { return $false }
+    $job = $script:SelfJob; $script:SelfJob = $null
+    try {
+        $result = Receive-Job $job -ErrorAction Stop | Select-Object -Last 1
+        if ($result -and (Compare-Version $result.Version $script:Version) -gt 0) {
+            $script:SelfStaged = $result
+            return $true
+        }
+        Show-SafeColorText "setup-apps $script:Version ist aktuell." -Color Ok
+    } catch {
+        Show-SafeColorText "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -Color Error
+    } finally { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+    return $false
+}
+
 function Invoke-SelfUpdate {
     if (Test-Path (Join-Path $ScriptDir '.git')) {
         $git = Get-Command git -ErrorAction SilentlyContinue
@@ -514,29 +641,27 @@ function Invoke-SelfUpdate {
         $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers (Get-GitHubHeaders)
         $asset = Select-PackageAsset $rel.assets
         if (-not $asset) { throw 'Kein setup-apps-*.zip im neuesten Release.' }
-        $tmp = Join-Path $env:TEMP ("setup-apps-update-" + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
-        try {
-            $zip = Join-Path $tmp $asset.name
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers (Get-GitHubHeaders)
-            if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') {
-                $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-                if ($hash -ne $asset.digest.Substring(7).ToLower()) { throw 'SHA256 stimmt nicht, Update abgebrochen.' }
-            }
-            Expand-Archive -Path $zip -DestinationPath $tmp -Force
-            $src = $tmp
-            if (-not (Test-Path (Join-Path $src 'Setup-Apps.ps1'))) {
-                $inner = Get-ChildItem $tmp -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Setup-Apps.ps1') } | Select-Object -First 1
-                if (-not $inner) { throw 'Setup-Apps.ps1 im Paket nicht gefunden.' }
-                $src = $inner.FullName
-            }
-            Get-ChildItem $src | Where-Object { $_.Name -ne 'setup-apps.config.json' } | ForEach-Object {
-                Copy-Item $_.FullName -Destination $ScriptDir -Recurse -Force
-            }
-        } finally {
-            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        $version = $rel.tag_name -replace '^v', ''
+        if ((Compare-Version $version $script:Version) -le 0) {
+            Show-SafeColorText "setup-apps $script:Version ist aktuell." -Color Ok
+            return
         }
-        Show-SafeColorText "setup-apps $($rel.tag_name) installiert. Bitte neu starten, damit Änderungen greifen." -Color Ok
+        $sha = $null
+        if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7) }
+        $latest = [pscustomobject]@{ Version = $version; Url = $asset.browser_download_url; File = $asset.name; Sha256 = $sha }
+        $staging = Stage-SelfUpdate $latest
+        $script:SelfStaged = [pscustomobject]@{ Version = $version; Staging = $staging }
+        Show-SafeColorText "setup-apps $version bereit im Staging." -Color Ok
+        if ($Interactive -or -not $script:Elevated) {
+            if ((Read-Host 'Jetzt neu starten und Update anwenden? (j/n)').Trim().ToLower() -eq 'j') {
+                Start-SelfApply $staging $true
+                $script:MenuExit = $true
+                Show-SafeColorText 'Neustart läuft ...' -Color Nav
+                return
+            }
+        }
+        Start-SelfApply $staging $false
+        Show-SafeColorText "Update wird nach Prozessende angewendet, nächster Lauf ist $version." -Color Muted
     } catch {
         Show-SafeColorText "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -Color Error
         Write-Host 'Manuell: irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex'
@@ -852,7 +977,7 @@ function Get-StatusRows($apps, $state) {
         $i++
         $latest = $null; $err = $null
         try { $latest = Get-Latest $app } catch { $err = $_.Exception.Message }
-        $inst = Get-Installed $app $state
+        $inst = if (Test-SelfApp $app) { $script:Version } else { Get-Installed $app $state }
         $status = if ($err) { 'FEHLER' }
                   elseif (-not $inst) { 'fehlt' }
                   else {
@@ -895,7 +1020,16 @@ function Invoke-Install($rows, $state) {
     if ($todo.Count -eq 0) { Write-Host 'Nichts zu tun.'; return $true }
     $failed = @()
     foreach ($r in $todo) {
-        try { Install-App $r.App $r.Latest $state }
+        try {
+            if (Test-SelfApp $r.App) {
+                if ($Interactive) { Start-SelfUpdateJob }
+                else {
+                    $staging = Stage-SelfUpdate $r.Latest
+                    Start-SelfApply $staging $false
+                    Show-SafeColorText "setup-apps $($r.Latest.Version) gestaged, wird nach Prozessende angewendet." -Color Ok
+                }
+            } else { Install-App $r.App $r.Latest $state }
+        }
         catch { Show-SafeColorText "  FEHLER bei $($r.Name): $($_.Exception.Message)" -Color Error; $failed += $r.Name }
     }
     Write-Host ''
@@ -1104,7 +1238,13 @@ function Write-MenuHeader([string]$breadcrumb) {
     Write-ListInfo
     Show-SafeColorText '==========================================================' -Color Nav
     Write-Host ''
+    [void](Receive-SelfUpdateJob)
     Write-StatusTable $script:MenuRows $null
+    if ($script:SelfStaged) {
+        Show-SafeColorText "  setup-apps $($script:SelfStaged.Version) bereit: [6] Wartung > [2] anwenden + neu starten" -Color Action
+    } elseif ($script:SelfJob) {
+        Show-SafeColorText '  setup-apps-Update wird im Hintergrund geladen ...' -Color Muted
+    }
     Write-Host ''
 }
 
@@ -1221,14 +1361,24 @@ function Show-MaintenanceMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Wartung'
         Write-MenuItem '1' 'Alte Versionen aufräumen' " (behalten: $Keep)"
-        Write-MenuItem '2' 'setup-apps selbst aktualisieren' ' (Release-Paket)'
+        if ($script:SelfStaged) { Write-MenuItem '2' 'setup-apps-Update anwenden + neu starten' " ($($script:SelfStaged.Version))" 'Action' 'Text' 'Action' }
+        elseif ($script:SelfJob) { Write-MenuItem '2' 'setup-apps-Update lädt im Hintergrund' ' ...' 'Nav' 'Muted' 'Muted' }
+        else { Write-MenuItem '2' 'setup-apps selbst aktualisieren' ' (Release-Paket, Hintergrund)' }
         Write-MenuItem '3' 'Ordner öffnen' " $AppDir"
         Write-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
         Write-Host ''
         $choice = Read-MenuChoice
         switch ($choice) {
             '1' { Invoke-Prune $script:MenuApps $script:MenuState; Wait-Enter }
-            '2' { Invoke-SelfUpdate; Wait-Enter }
+            '2' {
+                if ($script:SelfStaged) {
+                    Start-SelfApply $script:SelfStaged.Staging $true
+                    $script:MenuExit = $true
+                    Show-SafeColorText 'Neustart läuft ...' -Color Nav
+                } elseif ($script:SelfJob) {
+                    Show-SafeColorText 'Update lädt noch im Hintergrund.' -Color Muted; Wait-Enter
+                } else { Start-SelfUpdateJob; Wait-Enter }
+            }
             '3' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
             { $_ -in 'z', 'q', '' } { return }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
@@ -1268,7 +1418,7 @@ function Show-Menu($apps, $state) {
             'a' { Invoke-MenuAddSoftware }
             'l' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
             'e' { Invoke-MenuConfigure }
-            's' { Invoke-SelfUpdate; Wait-Enter }
+            's' { if ($script:SelfStaged) { Start-SelfApply $script:SelfStaged.Staging $true; $script:MenuExit = $true } else { Start-SelfUpdateJob; Wait-Enter } }
             'q' { return }
             ''  { }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
