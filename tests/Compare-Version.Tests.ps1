@@ -182,7 +182,7 @@ Describe 'Selbst-Update' {
     }
 }
 
-Describe 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv' {
+Describe 'Get-DefaultAppDirFromPath' {
     It 'flache Installation: Zielordner ist der Elternordner' {
         Get-DefaultAppDirFromPath 'C:\Setup\app\setup-apps' $false | Should -Be 'C:\Setup\app'
     }
