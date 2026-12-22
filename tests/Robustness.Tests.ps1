@@ -1,171 +1,173 @@
 ﻿# Betriebsfälle, die im unbeaufsichtigten Lauf schon schiefgegangen sind.
-BeforeAll {
-    $script:ScriptFile = (Resolve-Path (Join-Path $PSScriptRoot '..\Setup-Apps.ps1')).Path
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptFile, [ref]$null, [ref]$null)
-    $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
-        ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+Describe 'Unbeaufsichtigter Lauf' {
+    BeforeAll {
+        $script:ScriptFile = (Resolve-Path (Join-Path $PSScriptRoot '..\Setup-Apps.ps1')).Path
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptFile, [ref]$null, [ref]$null)
+        $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+            ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 
-    function Show-SafeColorText { param([string]$Text, [string]$Color, $Segments, [switch]$NoNewline) $script:Out += $Text }
+        function Show-SafeColorText { param([string]$Text, [string]$Color, $Segments, [switch]$NoNewline) $script:Out += $Text }
 
-    # Skript wie im Task starten: eigener Prozess, eigene Liste, ohne Netz
-    function Invoke-SetupApps([string]$root, [string]$arguments) {
-        $exe = (Get-Process -Id $PID).Path
-        $log = Join-Path $root 'out.log'
-        $p = Start-Process $exe -PassThru -Wait -RedirectStandardOutput $log -ArgumentList (
-            "-NoProfile -ExecutionPolicy Bypass -File `"$root\setup-apps\Setup-Apps.ps1`" $arguments -LocalOnly -NoShortcut -AllowElevated -AppDir `"$root`"")
-        return $p.ExitCode
+        # Skript wie im Task starten: eigener Prozess, eigene Liste, ohne Netz
+        function Invoke-SetupApps([string]$root, [string]$arguments) {
+            $exe = (Get-Process -Id $PID).Path
+            $log = Join-Path $root 'out.log'
+            $p = Start-Process $exe -PassThru -Wait -RedirectStandardOutput $log -ArgumentList (
+                "-NoProfile -ExecutionPolicy Bypass -File `"$root\setup-apps\Setup-Apps.ps1`" $arguments -LocalOnly -NoShortcut -AllowElevated -AppDir `"$root`"")
+            return $p.ExitCode
+        }
+        function New-SetupAppsRoot([string[]]$rows) {
+            $root = Join-Path ([IO.Path]::GetTempPath()) ('sa-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path (Join-Path $root 'setup-apps'), (Join-Path $root 'cfg'), (Join-Path $root 'Demo-1.0') -Force | Out-Null
+            Copy-Item $script:ScriptFile (Join-Path $root 'setup-apps')
+            Set-Content (Join-Path $root 'Demo-1.0\Demo.exe') 'x'
+            Set-Content (Join-Path $root 'setup-apps\apps.csv') (@('Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description') + $rows)
+            return $root
+        }
+        $script:OldConfigDir = $env:SETUP_APPS_CONFIG_DIR
     }
-    function New-SetupAppsRoot([string[]]$rows) {
-        $root = Join-Path ([IO.Path]::GetTempPath()) ('sa-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path (Join-Path $root 'setup-apps'), (Join-Path $root 'cfg'), (Join-Path $root 'Demo-1.0') -Force | Out-Null
-        Copy-Item $script:ScriptFile (Join-Path $root 'setup-apps')
-        Set-Content (Join-Path $root 'Demo-1.0\Demo.exe') 'x'
-        Set-Content (Join-Path $root 'setup-apps\apps.csv') (@('Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description') + $rows)
-        return $root
-    }
-    $script:OldConfigDir = $env:SETUP_APPS_CONFIG_DIR
-}
 
-BeforeEach {
-    $script:Out = @()
-    $script:SelfFailed = $false
-    $script:StateSchemaTooNew = $false
-    $script:SchemaVersion = 1
-    $script:Version = '1.0.0'
-    $DryRun = $false
-    $Interactive = $false
-    $CacheDir = Join-Path ([IO.Path]::GetTempPath()) ('sa-' + [guid]::NewGuid().ToString('N'))
-    $ConfigDir = Join-Path $CacheDir 'cfg'
-    $StateFile = Join-Path $ConfigDir 'apps.state.json'
-    $ScriptDir = Join-Path $CacheDir 'setup-apps'
-    New-Item -ItemType Directory -Path $ConfigDir, $ScriptDir -Force | Out-Null
-    $selfRow = [pscustomobject]@{
-        Name = 'setup-apps'; Status = 'Update'; Neueste = '9.9.9'
-        App = [pscustomobject]@{ Name = 'setup-apps'; Source = 'josy1024/setup-apps' }
-        Latest = [pscustomobject]@{ Version = '9.9.9' }
-    }
-}
-
-AfterEach { Remove-Item $CacheDir -Recurse -Force -ErrorAction SilentlyContinue }
-
-AfterAll { $env:SETUP_APPS_CONFIG_DIR = $script:OldConfigDir }
-
-Describe 'Selbst-Update anwenden' {
-    It 'startet den Updater, und der tauscht die Dateien' {
-        $src = Join-Path $CacheDir 'neu'
-        New-Item -ItemType Directory -Path $src -Force | Out-Null
-        Set-Content (Join-Path $src 'Setup-Apps.ps1') 'neu'
-        Set-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') 'alt'
-        $script:Call = $null
-        function Start-Process { param($FilePath, $ArgumentList, $WindowStyle) $script:Call = $ArgumentList }
-
-        Start-SelfApply $src $false
-
-        $script:Call | Should -Match 'self-update\.log'
-        # ohne auf diesen Testprozess zu warten
-        $cmd = $script:Call -replace '-WaitPid \d+', '-WaitPid 999999'
-        Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -ArgumentList $cmd -Wait
-        (Get-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') -Raw).Trim() | Should -Be 'neu'
-        Join-Path $CacheDir 'self-update.log' | Should -Exist
-    }
-}
-
-Describe 'API-Cache-Alter' {
-    It 'stimmt auch unter <Culture>, wenn pwsh aus dem Text ein Datum macht' -ForEach @(
-        @{ Culture = 'de-AT' }, @{ Culture = 'en-US' }
-    ) {
-        $old = [Threading.Thread]::CurrentThread.CurrentCulture
-        try {
-            [Threading.Thread]::CurrentThread.CurrentCulture = $Culture
-            $jan = (@{ Fetched = '2027-01-05T08:00:00' } | ConvertTo-Json | ConvertFrom-Json).Fetched
-            Test-CacheFresh $jan ([datetime]'2027-02-20T08:00:00') | Should -BeFalse
-            $dez = (@{ Fetched = '2026-12-22T08:00:00' } | ConvertTo-Json | ConvertFrom-Json).Fetched
-            Test-CacheFresh $dez ([datetime]'2026-12-22T08:05:00') | Should -BeTrue
-            Test-CacheFresh $dez ([datetime]'2026-12-22T08:20:00') | Should -BeFalse
-        } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $old }
-    }
-    It 'Zeitstempel aus der Zukunft gilt als abgelaufen' {
-        Test-CacheFresh '2027-05-01T08:00:00' ([datetime]'2027-02-20T08:00:00') | Should -BeFalse
-    }
-}
-
-Describe 'Fehler enden nicht als "Nichts zu tun"' {
-    It 'nicht prüfbare App: Invoke-Install meldet Fehler und nennt sie' {
-        $row = [pscustomobject]@{ Name = 'FreeCAD'; Status = 'FEHLER'; Neueste = 'Rate-Limit'; App = [pscustomobject]@{ Name = 'FreeCAD'; Source = 'x/y' }; Latest = $null }
-        Invoke-Install @($row) @{} | Should -BeFalse
-        ($script:Out -join "`n") | Should -Match 'FreeCAD.*Rate-Limit'
-    }
-    It 'wirklich nichts zu tun bleibt ok' {
-        Invoke-Install @() @{} | Should -BeTrue
-    }
-    It 'Selbst-Update ohne Netz wird vermerkt' {
-        function Invoke-GitHubApi { throw 'kein Netz' }
-        Invoke-SelfUpdate
-        $script:SelfFailed | Should -BeTrue
-    }
-    It 'Exitcode im echten Lauf: <Arguments> -> <Expected>' -Skip:($env:OS -ne 'Windows_NT') -ForEach @(
-        @{ Arguments = '-Update'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,'); Expected = 0 }
-        @{ Arguments = '-Update'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,', 'Kaputt,gibtsnicht,x,,,,x.exe,'); Expected = 2 }
-        @{ Arguments = '-Install Vertippt'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,'); Expected = 2 }
-    ) {
-        $root = New-SetupAppsRoot $Rows
-        try {
-            $env:SETUP_APPS_CONFIG_DIR = Join-Path $root 'cfg'
-            Invoke-SetupApps $root $Arguments | Should -Be $Expected -Because (Get-Content (Join-Path $root 'out.log') -Raw)
-        } finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-}
-
-Describe 'DryRun und Checkout lassen setup-apps in Ruhe' {
     BeforeEach {
-        $script:Touched = @()
-        function Stage-SelfUpdate { $script:Touched += 'stage'; return 'x' }
-        function Start-SelfApply { $script:Touched += 'apply' }
-        function Start-Job { $script:Touched += 'job' }
-        function Update-GitCheckout { $script:Touched += 'pull' }
+        $script:Out = @()
+        $script:SelfFailed = $false
+        $script:StateSchemaTooNew = $false
+        $script:SchemaVersion = 1
+        $script:Version = '1.0.0'
+        $DryRun = $false
+        $Interactive = $false
+        $CacheDir = Join-Path ([IO.Path]::GetTempPath()) ('sa-' + [guid]::NewGuid().ToString('N'))
+        $ConfigDir = Join-Path $CacheDir 'cfg'
+        $StateFile = Join-Path $ConfigDir 'apps.state.json'
+        $ScriptDir = Join-Path $CacheDir 'setup-apps'
+        New-Item -ItemType Directory -Path $ConfigDir, $ScriptDir -Force | Out-Null
+        $selfRow = [pscustomobject]@{
+            Name = 'setup-apps'; Status = 'Update'; Neueste = '9.9.9'
+            App = [pscustomobject]@{ Name = 'setup-apps'; Source = 'josy1024/setup-apps' }
+            Latest = [pscustomobject]@{ Version = '9.9.9' }
+        }
     }
-    It '-Update -DryRun lädt und tauscht nichts' {
-        $DryRun = $true
-        Invoke-Install @($selfRow) @{} | Should -BeTrue
-        $script:Touched | Should -BeNullOrEmpty
-    }
-    It 'Probelauf im Menü startet keinen Download' {
-        $DryRun = $true; $Interactive = $true
-        Invoke-Install @($selfRow) @{} | Should -BeTrue
-        $script:Touched | Should -BeNullOrEmpty
-    }
-    It '-SelfUpdate -DryRun lädt und tauscht nichts' {
-        $DryRun = $true
-        function Invoke-GitHubApi { [pscustomobject]@{ tag_name = 'v9.9.9'; assets = @([pscustomobject]@{ name = 'setup-apps-9.9.9.zip'; browser_download_url = 'x' }) } }
-        function Read-Host { 'n' }
-        Invoke-SelfUpdate
-        $script:Touched | Should -BeNullOrEmpty
-        $script:SelfFailed | Should -BeFalse
-    }
-    It 'im Git-Checkout git pull statt ZIP drüberkopieren' {
-        New-Item -ItemType Directory -Path (Join-Path $ScriptDir '.git') | Out-Null
-        Invoke-Install @($selfRow) @{} | Should -BeTrue
-        $script:Touched | Should -Be @('pull')
-    }
-}
 
-Describe 'apps.state.json' {
-    It 'kaputte Datei: weglegen und leer weitermachen' {
-        Set-Content $StateFile '{"FreeCAD": {"Ver' -NoNewline
-        $state = Get-State 3>$null
-        $state.Count | Should -Be 0
-        $StateFile | Should -Not -Exist
-        (Get-Content "$StateFile.kaputt" -Raw) | Should -Match 'FreeCAD'
+    AfterEach { Remove-Item $CacheDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+    AfterAll { $env:SETUP_APPS_CONFIG_DIR = $script:OldConfigDir }
+
+    Describe 'Selbst-Update anwenden' {
+        It 'startet den Updater, und der tauscht die Dateien' {
+            $src = Join-Path $CacheDir 'neu'
+            New-Item -ItemType Directory -Path $src -Force | Out-Null
+            Set-Content (Join-Path $src 'Setup-Apps.ps1') 'neu'
+            Set-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') 'alt'
+            $script:Call = $null
+            function Start-Process { param($FilePath, $ArgumentList, $WindowStyle) $script:Call = $ArgumentList }
+
+            Start-SelfApply $src $false
+
+            $script:Call | Should -Match 'self-update\.log'
+            # ohne auf diesen Testprozess zu warten
+            $cmd = $script:Call -replace '-WaitPid \d+', '-WaitPid 999999'
+            Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -ArgumentList $cmd -Wait
+            (Get-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') -Raw).Trim() | Should -Be 'neu'
+            Join-Path $CacheDir 'self-update.log' | Should -Exist
+        }
     }
-    It 'schreiben und lesen, ohne Temp-Rest' {
-        Save-State @{ Demo = [pscustomobject]@{ Version = '1.0'; Folder = 'Demo-1.0' } }
-        (Get-State).Demo.Version | Should -Be '1.0'
-        "$StateFile.tmp" | Should -Not -Exist
+
+    Describe 'API-Cache-Alter' {
+        It 'stimmt auch unter <Culture>, wenn pwsh aus dem Text ein Datum macht' -ForEach @(
+            @{ Culture = 'de-AT' }, @{ Culture = 'en-US' }
+        ) {
+            $old = [Threading.Thread]::CurrentThread.CurrentCulture
+            try {
+                [Threading.Thread]::CurrentThread.CurrentCulture = $Culture
+                $jan = (@{ Fetched = '2027-01-05T08:00:00' } | ConvertTo-Json | ConvertFrom-Json).Fetched
+                Test-CacheFresh $jan ([datetime]'2027-02-20T08:00:00') | Should -BeFalse
+                $dez = (@{ Fetched = '2026-12-22T08:00:00' } | ConvertTo-Json | ConvertFrom-Json).Fetched
+                Test-CacheFresh $dez ([datetime]'2026-12-22T08:05:00') | Should -BeTrue
+                Test-CacheFresh $dez ([datetime]'2026-12-22T08:20:00') | Should -BeFalse
+            } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $old }
+        }
+        It 'Zeitstempel aus der Zukunft gilt als abgelaufen' {
+            Test-CacheFresh '2027-05-01T08:00:00' ([datetime]'2027-02-20T08:00:00') | Should -BeFalse
+        }
     }
-    It 'Abbruch beim Schreiben lässt die alte Datei heil' {
-        Save-State @{ Demo = [pscustomobject]@{ Version = '1.0' } }
-        function Set-Content { param($Path, $Encoding) [IO.File]::WriteAllText($Path, '{"De'); throw 'abgeschossen' }
-        { Save-State @{ Demo = [pscustomobject]@{ Version = '2.0' } } } | Should -Throw
-        (Get-State).Demo.Version | Should -Be '1.0'
+
+    Describe 'Fehler enden nicht als "Nichts zu tun"' {
+        It 'nicht prüfbare App: Invoke-Install meldet Fehler und nennt sie' {
+            $row = [pscustomobject]@{ Name = 'FreeCAD'; Status = 'FEHLER'; Neueste = 'Rate-Limit'; App = [pscustomobject]@{ Name = 'FreeCAD'; Source = 'x/y' }; Latest = $null }
+            Invoke-Install @($row) @{} | Should -BeFalse
+            ($script:Out -join "`n") | Should -Match 'FreeCAD.*Rate-Limit'
+        }
+        It 'wirklich nichts zu tun bleibt ok' {
+            Invoke-Install @() @{} | Should -BeTrue
+        }
+        It 'Selbst-Update ohne Netz wird vermerkt' {
+            function Invoke-GitHubApi { throw 'kein Netz' }
+            Invoke-SelfUpdate
+            $script:SelfFailed | Should -BeTrue
+        }
+        It 'Exitcode im echten Lauf: <Arguments> -> <Expected>' -Skip:($env:OS -ne 'Windows_NT') -ForEach @(
+            @{ Arguments = '-Update'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,'); Expected = 0 }
+            @{ Arguments = '-Update'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,', 'Kaputt,gibtsnicht,x,,,,x.exe,'); Expected = 2 }
+            @{ Arguments = '-Install Vertippt'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,'); Expected = 2 }
+        ) {
+            $root = New-SetupAppsRoot $Rows
+            try {
+                $env:SETUP_APPS_CONFIG_DIR = Join-Path $root 'cfg'
+                Invoke-SetupApps $root $Arguments | Should -Be $Expected -Because (Get-Content (Join-Path $root 'out.log') -Raw)
+            } finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    Describe 'DryRun und Checkout lassen setup-apps in Ruhe' {
+        BeforeEach {
+            $script:Touched = @()
+            function Stage-SelfUpdate { $script:Touched += 'stage'; return 'x' }
+            function Start-SelfApply { $script:Touched += 'apply' }
+            function Start-Job { $script:Touched += 'job' }
+            function Update-GitCheckout { $script:Touched += 'pull' }
+        }
+        It '-Update -DryRun lädt und tauscht nichts' {
+            $DryRun = $true
+            Invoke-Install @($selfRow) @{} | Should -BeTrue
+            $script:Touched | Should -BeNullOrEmpty
+        }
+        It 'Probelauf im Menü startet keinen Download' {
+            $DryRun = $true; $Interactive = $true
+            Invoke-Install @($selfRow) @{} | Should -BeTrue
+            $script:Touched | Should -BeNullOrEmpty
+        }
+        It '-SelfUpdate -DryRun lädt und tauscht nichts' {
+            $DryRun = $true
+            function Invoke-GitHubApi { [pscustomobject]@{ tag_name = 'v9.9.9'; assets = @([pscustomobject]@{ name = 'setup-apps-9.9.9.zip'; browser_download_url = 'x' }) } }
+            function Read-Host { 'n' }
+            Invoke-SelfUpdate
+            $script:Touched | Should -BeNullOrEmpty
+            $script:SelfFailed | Should -BeFalse
+        }
+        It 'im Git-Checkout git pull statt ZIP drüberkopieren' {
+            New-Item -ItemType Directory -Path (Join-Path $ScriptDir '.git') | Out-Null
+            Invoke-Install @($selfRow) @{} | Should -BeTrue
+            $script:Touched | Should -Be @('pull')
+        }
+    }
+
+    Describe 'apps.state.json' {
+        It 'kaputte Datei: weglegen und leer weitermachen' {
+            Set-Content $StateFile '{"FreeCAD": {"Ver' -NoNewline
+            $state = Get-State 3>$null
+            $state.Count | Should -Be 0
+            $StateFile | Should -Not -Exist
+            (Get-Content "$StateFile.kaputt" -Raw) | Should -Match 'FreeCAD'
+        }
+        It 'schreiben und lesen, ohne Temp-Rest' {
+            Save-State @{ Demo = [pscustomobject]@{ Version = '1.0'; Folder = 'Demo-1.0' } }
+            (Get-State).Demo.Version | Should -Be '1.0'
+            "$StateFile.tmp" | Should -Not -Exist
+        }
+        It 'Abbruch beim Schreiben lässt die alte Datei heil' {
+            Save-State @{ Demo = [pscustomobject]@{ Version = '1.0' } }
+            function Set-Content { param($Path, $Encoding) [IO.File]::WriteAllText($Path, '{"De'); throw 'abgeschossen' }
+            { Save-State @{ Demo = [pscustomobject]@{ Version = '2.0' } } } | Should -Throw
+            (Get-State).Demo.Version | Should -Be '1.0'
+        }
     }
 }
