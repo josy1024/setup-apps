@@ -36,6 +36,7 @@ Describe 'Unbeaufsichtigter Lauf' {
         $DryRun = $false
         $Interactive = $false
         $CacheDir = Join-Path ([IO.Path]::GetTempPath()) ('sa-' + [guid]::NewGuid().ToString('N'))
+        $DownloadDir = Join-Path $CacheDir 'downloads'
         $ConfigDir = Join-Path $CacheDir 'cfg'
         $StateFile = Join-Path $ConfigDir 'apps.state.json'
         $ScriptDir = Join-Path $CacheDir 'setup-apps'
@@ -171,6 +172,110 @@ Describe 'Unbeaufsichtigter Lauf' {
             function Set-Content { param($Path, $Encoding) [IO.File]::WriteAllText($Path, '{"De'); throw 'abgeschossen' }
             { Save-State @{ Demo = [pscustomobject]@{ Version = '2.0' } } } | Should -Throw
             (Get-State).Demo.Version | Should -Be '1.0'
+        }
+    }
+
+    Describe 'Automatisches Update als eigener User-Task' {
+        It 'nie als SYSTEM: das Skript gehört dem User, der könnte sonst SYSTEM werden' -Skip:($env:OS -ne 'Windows_NT') {
+            $root = New-SetupAppsRoot @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,')
+            $task = 'setup-apps-test-' + [guid]::NewGuid().ToString('N')
+            try {
+                $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$root\setup-apps\Setup-Apps.ps1`" -Update -LocalOnly -AllowElevated -AppDir `"$root`""
+                Register-ScheduledTask -TaskName $task -Action $action -User 'SYSTEM' -RunLevel Highest | Out-Null
+                Start-ScheduledTask -TaskName $task
+                $end = (Get-Date).AddSeconds(60)
+                do { Start-Sleep -Seconds 1; $rc = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult } while ($rc -in 267009, 267011 -and (Get-Date) -lt $end)
+                $rc | Should -Be 1
+                Join-Path $root 'setup-apps-Cache' | Should -Not -Exist
+            } finally {
+                Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+                Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        It 'Task läuft als angemeldeter User ohne Adminrechte, nur für Installiertes, mit Log' -Skip:($env:OS -ne 'Windows_NT') {
+            Set-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') 'x'
+            try {
+                Get-UpdateTaskStatus | Should -Be 'aus'
+                Register-UpdateTask
+                Register-UpdateTask   # zweimal = einmal
+                $task = @(Get-ScheduledTask -TaskName (Get-UpdateTaskName))
+                $task.Count | Should -Be 1
+                $task[0].Principal.RunLevel | Should -Be 'Limited'
+                $task[0].Principal.UserId | Should -Match ([regex]::Escape($env:USERNAME))
+                $task[0].Settings.MultipleInstances | Should -Be 'IgnoreNew'
+                $task[0].Actions[0].Arguments | Should -Match '-Update -InstalledOnly -Log'
+                Get-UpdateTaskStatus | Should -Be 'an, noch nicht gelaufen'
+            } finally { Unregister-UpdateTask }
+            Get-UpdateTaskStatus | Should -Be 'aus'
+        }
+        It '-Log schreibt ein Monatslog' -Skip:($env:OS -ne 'Windows_NT') {
+            $root = New-SetupAppsRoot @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,')
+            try {
+                $env:SETUP_APPS_CONFIG_DIR = Join-Path $root 'cfg'
+                Invoke-SetupApps $root '-Update -InstalledOnly -Log' | Should -Be 0
+                Get-Content (Join-Path $root 'setup-apps-Cache\logs\update-*.log') -Raw | Should -Match 'Nichts zu tun'
+            } finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    Describe 'Auswahl für -Update' {
+        BeforeEach {
+            $rows = @(
+                [pscustomobject]@{ Name = 'neu'; Status = 'fehlt'; Installiert = $null }
+                [pscustomobject]@{ Name = 'alt'; Status = 'Update'; Installiert = '1.0' }
+                [pscustomobject]@{ Name = 'ok'; Status = 'aktuell'; Installiert = '1.0' }
+                [pscustomobject]@{ Name = 'fehlerDa'; Status = 'FEHLER'; Installiert = '1.0' }
+                [pscustomobject]@{ Name = 'fehlerNeu'; Status = 'FEHLER'; Installiert = $null }
+            )
+        }
+        It '-InstalledOnly fasst nur Installiertes an' {
+            @(Select-UpdateRows $rows $true).Name | Should -Be @('alt', 'fehlerDa')
+        }
+        It 'ohne Schalter bleibt es bei fehlend + veraltet' {
+            @(Select-UpdateRows $rows $false).Name | Should -Be @('neu', 'alt', 'fehlerDa', 'fehlerNeu')
+        }
+    }
+
+    Describe 'Junction ist weiter als der State' {
+        BeforeEach {
+            $AppDir = $CacheDir
+            foreach ($v in '26.3', '26.4') { New-Item -ItemType Directory -Path (Join-Path $AppDir "FreeCAD-$v") | Out-Null }
+            $app = [pscustomobject]@{ Name = 'FreeCAD'; Source = 'x/y'; Exe = '' }
+            $linkType = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
+            function New-Entry($v) { [pscustomobject]@{ Version = $v; Folder = "FreeCAD-$v" } }
+        }
+        It 'neuere Junction gewinnt, sonst würde die Optimierung zurückdrehen' {
+            New-Item -ItemType $linkType -Path (Join-Path $AppDir 'FreeCAD') -Target (Join-Path $AppDir 'FreeCAD-26.4') | Out-Null
+            Get-Installed $app @{ FreeCAD = (New-Entry '26.3') } | Should -Be '26.4'
+            Get-InstalledFolder $app @{ FreeCAD = (New-Entry '26.3') } | Should -Be 'FreeCAD-26.4'
+        }
+        It 'ältere Junction wird weiter als Reparaturfall erkannt' {
+            New-Item -ItemType $linkType -Path (Join-Path $AppDir 'FreeCAD') -Target (Join-Path $AppDir 'FreeCAD-26.3') | Out-Null
+            Get-Installed $app @{ FreeCAD = (New-Entry '26.4') } | Should -Be '26.4'
+            Get-InstalledFolder $app @{ FreeCAD = (New-Entry '26.4') } | Should -Be 'FreeCAD-26.4'
+        }
+        It 'bewusstes Downgrade ohne neuere Junction bleibt' {
+            New-Item -ItemType $linkType -Path (Join-Path $AppDir 'FreeCAD') -Target (Join-Path $AppDir 'FreeCAD-26.3') | Out-Null
+            Get-Installed $app @{ FreeCAD = (New-Entry '26.3') } | Should -Be '26.3'
+        }
+    }
+
+    Describe 'Downloads' {
+        It 'jeder Netzaufruf hat ein Timeout' {
+            foreach ($file in $script:ScriptFile, (Join-Path (Split-Path $script:ScriptFile) 'install.ps1')) {
+                $tree = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+                $calls = $tree.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true) |
+                    Where-Object { $_.GetCommandName() -in 'Invoke-WebRequest', 'Invoke-RestMethod' -or $_.Extent.Text -match '^& \$curl' }
+                @($calls | Where-Object { $_.Extent.Text -notmatch '-TimeoutSec|--speed-time' } | ForEach-Object { $_.Extent.Text }) | Should -BeNullOrEmpty
+            }
+        }
+        It 'alte Archive fliegen raus, frische bleiben' {
+            New-Item -ItemType Directory -Path $DownloadDir | Out-Null
+            Set-Content (Join-Path $DownloadDir 'alt.zip') 'x'
+            Set-Content (Join-Path $DownloadDir 'neu.zip') 'x'
+            (Get-Item (Join-Path $DownloadDir 'alt.zip')).LastWriteTime = (Get-Date).AddDays(-40)
+            Clear-OldDownloads
+            @(Get-ChildItem $DownloadDir).Name | Should -Be @('neu.zip')
         }
     }
 }

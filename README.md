@@ -21,8 +21,8 @@ irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex
 That downloads the package ZIP from the latest release, installs to
 `C:\Setup\app\setup-apps` and starts the menu.
 
-- **User only:** refuses to run elevated unless you pass `-AllowElevated` (for a system
-  updater task). Everything lands in a folder you own plus your own Start menu, including
+- **User only:** refuses to run elevated unless you pass `-AllowElevated`, and
+  never runs as SYSTEM. Everything lands in a folder you own plus your own Start menu, including
   a **Setup-Apps Script** entry for the script itself.
 - **One list:** a CSV file, here in the repo, so every PC checks the same list online.
 - **Real version checks:** newest release from the GitHub Releases API, compared by SemVer
@@ -82,7 +82,7 @@ Program, settings and cache are kept separate, never mixed:
 | What | Where |
 |---|---|
 | Program | `C:\Setup\app\setup-apps` (package files only) |
-| Settings | `%APPDATA%\setup-apps` (`setup-apps.config.json`, `apps.local.csv`, `apps.state.json`); if a config exists in `C:\Setup\app\setup-apps-Config` that shared folder is used instead, so an elevated updater task finds it. Override with `SETUP_APPS_CONFIG_DIR`. |
+| Settings | `%APPDATA%\setup-apps` (`setup-apps.config.json`, `apps.local.csv`, `apps.state.json`); if a config exists in `C:\Setup\app\setup-apps-Config` that shared folder is used by accounts without their own config (create it by hand). Override with `SETUP_APPS_CONFIG_DIR`. |
 | Cache/temp | `C:\Setup\app\setup-apps-Cache` (list cache, downloads, self-update staging) |
 | Apps | `C:\Setup\app\<App>-<version>` plus junction |
 
@@ -119,6 +119,9 @@ updates).
 | *(none)* | Interactive menu (first start: setup questions) |
 | `-List` | Show status, change nothing |
 | `-Update` | Install missing and outdated apps |
+| `-Update -InstalledOnly` | Only update apps that are already installed |
+| `-InstallTask` / `-RemoveTask` | Daily automatic update as your user on / off |
+| `-Log` | Also write the output to `setup-apps-Cache\logs\update-<month>.log` (kept 90 days) |
 | `-Install A,B` | Install these apps (also forces a downgrade if chosen) |
 | `-All` | Install all apps |
 | `-DryRun` | Only show what would happen |
@@ -134,12 +137,12 @@ updates).
 | `-Check` | Optimization check: program files present, junctions and Start menu shortcuts point to the current version; prompts before repairing (elevated: junctions auto, no shortcuts). Also runs on menu start and after installs/updates, and as Wartung `[4]` |
 | `-SelfUpdate` | Update setup-apps itself: it is a row in `apps.csv`, the package ZIP is staged (SHA-checked), applied by a detached updater after process exit, then restart; config and `apps.local.csv` preserved; in a git checkout `git pull` |
 | `-Help` | Colored CLI help |
-| `-AllowElevated` | Allow running elevated, for integration in a system updater task (alias `-AllowAdmin`). Elevated runs create no Start menu shortcuts, they would land in the elevated account's profile; the Setup-Apps Script entry appears on the next normal run |
+| `-AllowElevated` | Allow running elevated (alias `-AllowAdmin`). Elevated runs create no Start menu shortcuts, they would land in the elevated account's profile. SYSTEM is refused either way |
 
 Parameters win over `setup-apps.config.json`, which wins over the defaults.
 
-Exit codes for tasks: `0` = done or nothing to do, `1` = refused (elevated without
-`-AllowElevated`) or aborted, `2` = at least one app could not be checked or installed,
+Exit codes for tasks: `0` = done or nothing to do, `1` = refused (SYSTEM, or elevated
+without `-AllowElevated`) or aborted, `2` = at least one app could not be checked or installed,
 an unknown name after `-Install`, or `-SelfUpdate` failed.
 
 ```powershell
@@ -152,19 +155,19 @@ an unknown name after `-Install`, or `-SelfUpdate` failed.
 .\Setup-Apps.ps1 -AddList https://example.org/team-apps.csv
 ```
 
-Unattended, e.g. as a weekly scheduled task (as your user, not elevated):
+Unattended: switch on menu `[6] > [5]`, or once as your normal user:
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update
+.\Setup-Apps.ps1 -InstallTask
 ```
 
-Or integrated in an elevated system updater task (e.g. RelaxedIT.Update.Task), which
-already runs with admin rights — `-AllowElevated` lets setup-apps run there too, without
-touching the elevated account's Start menu and without first-start questions:
+That creates a daily task (12:00, missed runs are caught up) that runs as you, without
+admin rights: `-Update -InstalledOnly -Log`. It only updates what is installed, shares your
+settings with the menu and logs to `setup-apps-Cache\logs`. The menu shows the last result.
 
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update -AllowElevated
-```
+setup-apps refuses to run as SYSTEM, so do not put it into a system updater task such as
+RelaxedIT.Update.Task: you can edit this script, and a SYSTEM task running it would give
+every program you start a way to become SYSTEM.
 
 ## Where the app list comes from
 

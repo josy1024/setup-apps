@@ -73,8 +73,7 @@
   <h2>Why</h2>
   <div class="grid">
     <div class="card"><h3>User only</h3>
-      <p>Refuses to run elevated unless you pass <code>-AllowElevated</code> for a system
-        updater task. Everything lands in a folder you own, plus your own Start menu —
+      <p>Refuses to run elevated unless you pass <code>-AllowElevated</code>. Everything lands in a folder you own, plus your own Start menu —
         including a Setup-Apps Script entry for the script itself.</p></div>
     <div class="card"><h3>One list</h3>
       <p>A CSV file in the repo, so every PC checks the same list online. Add your own apps locally on top.</p></div>
@@ -138,20 +137,13 @@
 .\Setup-Apps.ps1 -Update                            install missing and outdated
 .\Setup-Apps.ps1 -Install FreeCAD,OpenSCAD -DryRun  only show what would happen</pre>
   </div>
-  <p>Unattended, e.g. as a weekly scheduled task — as your user, not elevated:</p>
+  <p>Unattended: menu <code>[6] Wartung &gt; [5]</code>, or once as your normal user:</p>
   <div class="code">
-    <button class="copy" data-copy="pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update">Copy</button>
-    <pre>pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update</pre>
+    <button class="copy" data-copy=".\Setup-Apps.ps1 -InstallTask">Copy</button>
+    <pre>.\Setup-Apps.ps1 -InstallTask</pre>
   </div>
-  <p>Integrated in an elevated system updater task (e.g. RelaxedIT.Update.Task)?
-    Add <code>-AllowElevated</code> (alias <code>-AllowAdmin</code>): setup-apps then runs
-    elevated too, asks no first-start questions and creates no Start menu shortcuts into
-    the elevated account's profile — the Setup-Apps Script entry appears on the next
-    normal run.</p>
-  <div class="code">
-    <button class="copy" data-copy="pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update -AllowElevated">Copy</button>
-    <pre>pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps.ps1 -Update -AllowElevated</pre>
-  </div>
+  <p>Creates a daily task that runs as you, without admin rights, and only updates
+    what is already installed. setup-apps never runs as SYSTEM.</p>
   <p>All parameters, the CSV format and how the version check works are in the
     <a href="https://github.com/josy1024/setup-apps#readme">README</a>.</p>
 
