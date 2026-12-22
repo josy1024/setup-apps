@@ -16,7 +16,7 @@ $headers = @{ 'User-Agent' = 'setup-apps-install'; 'Accept' = 'application/vnd.g
 
 $url = $null; $tag = $null
 try {
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -TimeoutSec 30
     $asset = $rel.assets | Where-Object { $_.name -match '^setup-apps-.*\.zip$' } | Select-Object -First 1
     if ($asset) { $url = $asset.browser_download_url; $tag = $rel.tag_name }
 } catch { }
@@ -29,7 +29,7 @@ $tmp = Join-Path $env:TEMP ("setup-apps-install-" + [guid]::NewGuid().ToString('
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
     $zip = Join-Path $tmp 'setup-apps.zip'
-    Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -Headers $headers
+    Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 300 -Headers $headers
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
     $src = $tmp
     if (-not (Test-Path (Join-Path $src 'Setup-Apps.ps1'))) {

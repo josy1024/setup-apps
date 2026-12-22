@@ -36,6 +36,7 @@ Describe 'Unbeaufsichtigter Lauf' {
         $DryRun = $false
         $Interactive = $false
         $CacheDir = Join-Path ([IO.Path]::GetTempPath()) ('sa-' + [guid]::NewGuid().ToString('N'))
+        $DownloadDir = Join-Path $CacheDir 'downloads'
         $ConfigDir = Join-Path $CacheDir 'cfg'
         $StateFile = Join-Path $ConfigDir 'apps.state.json'
         $ScriptDir = Join-Path $CacheDir 'setup-apps'
@@ -269,7 +270,6 @@ Describe 'Unbeaufsichtigter Lauf' {
             }
         }
         It 'alte Archive fliegen raus, frische bleiben' {
-            $DownloadDir = Join-Path $CacheDir 'downloads'
             New-Item -ItemType Directory -Path $DownloadDir | Out-Null
             Set-Content (Join-Path $DownloadDir 'alt.zip') 'x'
             Set-Content (Join-Path $DownloadDir 'neu.zip') 'x'
