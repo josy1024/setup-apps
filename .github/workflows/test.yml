@@ -52,3 +52,12 @@ jobs:
           $config.Run.Exit = $true
           $config.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $config
+
+  consolemenu-sync:
+    name: ConsoleMenu copy matches RelaxedIT
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare embedded copy with the module on RelaxedIT main
+        shell: pwsh
+        run: ./tools/Sync-ConsoleMenu.ps1 -Check

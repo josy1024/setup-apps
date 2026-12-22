@@ -108,6 +108,8 @@ Describe 'Unbeaufsichtigter Lauf' {
             @{ Arguments = '-Update'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,'); Expected = 0 }
             @{ Arguments = '-Update'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,', 'Kaputt,gibtsnicht,x,,,,x.exe,'); Expected = 2 }
             @{ Arguments = '-Install Vertippt'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,'); Expected = 2 }
+            # kommt über -File als ein Text an, wie aus Setup-Apps.cmd
+            @{ Arguments = '-Install Demo,Zwei -DryRun'; Rows = @('Demo,url,https://example.org/Demo-1.0.zip,,,,Demo.exe,', 'Zwei,url,https://example.org/Zwei-1.0.zip,,,,Zwei.exe,'); Expected = 0 }
         ) {
             $root = New-SetupAppsRoot $Rows
             try {

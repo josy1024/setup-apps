@@ -104,7 +104,7 @@
     <a href="https://github.com/josy1024/setup-apps/releases/latest">latest release</a>.
     setup-apps itself is a row in the app list and updates like every app:
     the package is staged in the background, applied after exit, and the menu
-    restarts. Menu <code>[6] Wartung &gt; [2]</code> (hotkey <code>s</code>) or
+    restarts. Menu <code>[6] Wartung &gt; [2]</code> or
     <code>-SelfUpdate</code> does it on demand.</p>
   <p><strong>Upgrading from before 1.1.0?</strong> Run the install line above
     once, or <code>-SelfUpdate</code> in the old version, before using menu
@@ -156,9 +156,9 @@
     <a href="https://github.com/josy1024/setup-apps#readme">README</a>.</p>
 
   <h2>Add your own app</h2>
-  <p>Easiest: menu <code>[3] Software &amp; Listen &gt; [1]</code> (hotkey <code>a</code>) or <code>.\Setup-Apps.ps1 -Add https://github.com/owner/repo</code>,
+  <p>Easiest: menu <code>[3] Software &amp; Listen &gt; [1]</code> or <code>.\Setup-Apps.ps1 -Add https://github.com/owner/repo</code>,
     paste the GitHub link, pick the portable asset, done. The entry lands in
-    <code>apps.local.csv</code>. Whole lists work too: menu <code>[3] &gt; [2]</code> (hotkey <code>l</code>) or
+    <code>apps.local.csv</code>. Whole lists work too: menu <code>[3] &gt; [2]</code> or
     <code>-AddList &lt;weblink&gt;</code> adds a custom app list that is refreshed
     first on every run and cached robustly, so it keeps working offline.</p>
   <p>By hand, one line in <code>apps.csv</code> (for everyone) or <code>apps.local.csv</code> (only this PC):</p>

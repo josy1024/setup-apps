@@ -19,18 +19,18 @@
     1. Online-Liste: -ListUrl / -Repo, sonst aus setup-apps.config.json,
        sonst https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv
     2. Fällt online aus: apps.csv neben diesem Skript (Repo-Checkout)
-    2b. Eigene Weblisten (CustomLists in setup-apps.config.json, Menü [l] oder
+    2b. Eigene Weblisten (CustomLists in setup-apps.config.json, Menü [3] > [2] oder
        -AddList <Link>): werden bei jedem Start zuerst aktualisiert und robust
        in <AppDir>\setup-apps-Cache\lists gecacht. Fällt der Abruf aus oder liefert er nichts
        Gültiges, gilt die letzte gute Cache-Kopie; kaputte Zeilen werden
        übersprungen, eine gute Kopie wird nie durch eine leere ersetzt.
     3. Eigene Ergänzungen: %APPDATA%\setup-apps\apps.local.csv (gewinnt bei gleichem Namen)
 
-  Neue Software kommt per Menü [a] oder -Add <github-Link> dazu: Link einfügen,
+  Neue Software kommt per Menü [3] > [1] oder -Add <github-Link> dazu: Link einfügen,
   portables Release-Asset auswählen, der Eintrag landet in apps.local.csv.
 
   Beim ersten Start im Menü fragt das Skript nach Online-Liste und Zielordner und
-  speichert beides in setup-apps.config.json neben dem Skript (nicht im Repo).
+  speichert beides in %APPDATA%\setup-apps\setup-apps.config.json.
 
   CSV-Spalten:
     Name          Anzeigename, zugleich Ordner-Präfix
@@ -86,6 +86,9 @@ param(
     [Alias('AllowAdmin')][switch]$AllowElevated
 )
 
+# Über Setup-Apps.cmd oder pwsh -File kommt "A,B" als ein einziger Text an
+if ($Install) { $Install = @($Install -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -97,19 +100,20 @@ $script:Version = '1.5.1'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
-# embedded-sha256: cc1f5bbd35d242b9c3c028a2d8f9f13e221f9a80053394b34f87405fdba081e1
+# embedded-sha256: 5e273b9b44f3a998f6a34e54897ed0b01935bc9c8f9f9777ee1ced67742a93ba
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
 # Cyan=Navigation/Hotkeys, Yellow=Aktion/Warnung, Green=ok/aktuell,
 # Red=Fehler, Gray=sekundaer (nicht zu dunkel, RDP/Tageslicht), White=Text.
 # Farbe ist nur Verstaerker, der Text traegt die Information immer selbst.
-# Ist Set-ColorText (RelaxedIT) geladen, laeuft die Ausgabe darueber, sonst
-# Fallback auf Write-Host. NO_COLOR oder umgeleitete Ausgabe = Plaintext.
+# NO_COLOR oder umgeleitete Ausgabe = Plaintext.
 $script:SemanticColors = @{
     Nav = 'Cyan'; Action = 'Yellow'; Warn = 'Yellow'; Ok = 'Green'
     Error = 'Red'; Muted = 'Gray'; Text = 'White'
 }
 $script:NoColor = [bool]$env:NO_COLOR -or [Console]::IsOutputRedirected
-$script:SetColorTextCmd = Get-Command Set-ColorText -ErrorAction SilentlyContinue
+$script:InputRedirected = [Console]::IsInputRedirected
+# als Variable, damit die Tests Tasten einspielen koennen
+$script:ReadKey = { [Console]::ReadKey($true) }
 
 function Get-SemanticColor([string]$name) {
     if ($script:SemanticColors.ContainsKey($name)) { return $script:SemanticColors[$name] }
@@ -133,32 +137,7 @@ function Show-SafeColorText {
         return
     }
     foreach ($seg in $Segments) {
-        $consoleColor = Get-SemanticColor ([string]$seg.Color)
-        $done = $false
-        if ($script:SetColorTextCmd) {
-            try {
-                $params = $script:SetColorTextCmd.Parameters
-                $out = $null
-                if ($params.ContainsKey('Text') -and $params.ContainsKey('Color')) {
-                    $out = Set-ColorText -Text ([string]$seg.Text) -Color $consoleColor
-                } elseif ($params.ContainsKey('Text') -and $params.ContainsKey('ForegroundColor')) {
-                    $out = Set-ColorText -Text ([string]$seg.Text) -ForegroundColor $consoleColor
-                } elseif ($params.ContainsKey('Message')) {
-                    $out = Set-ColorText -Message ([string]$seg.Text) -Color $consoleColor
-                } else {
-                    $out = Set-ColorText ([string]$seg.Text) $consoleColor
-                }
-                if ($out -is [string] -and $out) { Write-Host $out -NoNewline }
-                $done = $true
-            } catch {
-                # RelaxedIT-Funktion passt nicht oder fehlt: einmalig abschalten,
-                # danach stiller Fallback, niemals Abbruch.
-                $script:SetColorTextCmd = $null
-            }
-        }
-        if (-not $done) {
-            Write-Host ([string]$seg.Text) -ForegroundColor $consoleColor -NoNewline
-        }
+        Write-Host ([string]$seg.Text) -ForegroundColor (Get-SemanticColor ([string]$seg.Color)) -NoNewline
     }
     if (-not $NoNewline) { Write-Host '' }
 }
@@ -174,7 +153,11 @@ function Write-MenuItem([string]$key, [string]$label, [string]$suffix = '', [str
 
 function Read-MenuChoice {
     Show-SafeColorText -Text 'Auswahl: ' -Color Nav -NoNewline
-    return (Read-Host).Trim().ToLower()
+    $answer = $null
+    try { $answer = Read-Host -ErrorAction Stop } catch { throw "Menue: keine Eingabe moeglich ($($_.Exception.Message))" }
+    # $null = Eingabe zu Ende, eine leere Zeile waere ''
+    if ($null -eq $answer) { throw 'Menue: keine Eingabe moeglich (Eingabe ist zu Ende)' }
+    return $answer.Trim().ToLower()
 }
 
 
@@ -191,74 +174,102 @@ function New-MenuItem([string]$key, [string]$label, [string]$suffix = '', [strin
 }
 
 function Write-CursorMenuItems($items, [int]$selected) {
-    $width = 78
-    try { $width = [Math]::Min(78, [Console]::WindowWidth - 1) } catch { }
-    if ($width -lt 20) { $width = 20 }
+    # nie breiter als das Fenster: eine umgebrochene Zeile bringt das Neuzeichnen durcheinander
+    $max = 0
+    try { $max = [Console]::WindowWidth - 1 } catch { }
+    if ($max -le 0) { $max = [int]::MaxValue }
+    $width = [Math]::Min(78, $max)
     for ($i = 0; $i -lt $items.Count; $i++) {
         $item = $items[$i]
         $marker = if ($i -eq $selected) { '> ' } else { '  ' }
-        $plain = "$marker[$($item.Key)] $($item.Label)$($item.Suffix)"
-        $pad = ' ' * [Math]::Max(0, $width - $plain.Length)
-        if ($i -eq $selected -and -not $script:NoColor) {
-            Write-Host $marker -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
-            Write-Host "[$($item.Key)] " -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
-            Write-Host "$($item.Label)$($item.Suffix)$pad" -ForegroundColor White -BackgroundColor DarkGray
+        $label = [string]$item.Label
+        $suffix = [string]$item.Suffix
+        # zu lang: Label kuerzen, der Zusatz (z.B. Anzahl) bleibt solange es geht
+        $room = [Math]::Max(0, $max - "$marker[$($item.Key)] ".Length)
+        if ($suffix.Length -gt $room) { $suffix = $suffix.Substring(0, $room) }
+        $room -= $suffix.Length
+        if ($label.Length -gt $room) {
+            $label = if ($room -gt 2) { $label.Substring(0, $room - 2) + '..' } else { $label.Substring(0, $room) }
+        }
+        $pad = ' ' * [Math]::Max(0, $width - "$marker[$($item.Key)] $label$suffix".Length)
+        if ($i -eq $selected) {
+            Write-Host "$marker[$($item.Key)] " -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
+            Write-Host "$label$suffix$pad" -ForegroundColor White -BackgroundColor DarkGray
         } else {
             Show-SafeColorText -Segments @(
                 @{ Text = "$marker[$($item.Key)] "; Color = $item.KeyColor }
-                @{ Text = $item.Label; Color = $item.LabelColor }
-                @{ Text = "$($item.Suffix)$pad"; Color = $item.SuffixColor }
+                @{ Text = $label; Color = $item.LabelColor }
+                @{ Text = "$suffix$pad"; Color = $item.SuffixColor }
             )
         }
     }
-    Show-SafeColorText '  Pfeile hoch/runter, Enter = wählen, Esc = zurück, Hotkeys gehen direkt' -Color Muted
+    $hint = '  Pfeile hoch/runter, Enter = wählen, Esc = zurück, Hotkeys gehen direkt'
+    if ($hint.Length -gt $max) { $hint = $hint.Substring(0, $max) }
+    Show-SafeColorText $hint -Color Muted
 }
 
-# Gibt den gewählten Key zurück. Fallback auf Texteingabe, wenn keine
-# interaktive Konsole da ist (umgeleitet, NO_COLOR, ReadKey geht nicht).
-function Invoke-CursorMenu([string]$name, $items) {
-    $items = @($items)
-    if ($script:NoColor -or [Console]::IsInputRedirected) {
-        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
-        Write-Host ''
-        return (Read-MenuChoice)
-    }
-    $selected = 0
-    if ($script:MenuSelection.ContainsKey($name)) {
-        $selected = [Math]::Min([int]$script:MenuSelection[$name], $items.Count - 1)
-    }
-    $startRow = $null
-    try { $startRow = [Console]::CursorTop } catch { }
-    try {
-        try { [Console]::CursorVisible = $false } catch { }
-        while ($true) {
-            if ($null -ne $startRow) {
-                try { [Console]::SetCursorPosition(0, $startRow) } catch { $startRow = $null }
-            }
-            Write-CursorMenuItems $items $selected
-            $key = [Console]::ReadKey($true)
-            switch ($key.Key) {
-                'UpArrow'   { $selected = Move-MenuSelection $selected $items.Count -1 }
-                'DownArrow' { $selected = Move-MenuSelection $selected $items.Count 1 }
-                'Enter'     { $script:MenuSelection[$name] = $selected; return $items[$selected].Key }
-                'Escape'    { $script:MenuSelection[$name] = $selected; return 'z' }
-                default {
-                    $ch = ([string]$key.KeyChar).ToLower()
-                    if ($ch -eq 'k') { $selected = Move-MenuSelection $selected $items.Count -1 }
-                    elseif ($ch -eq 'j') { $selected = Move-MenuSelection $selected $items.Count 1 }
-                    elseif ($ch -match '^[a-z0-9]$') {
-                        $script:MenuSelection[$name] = $selected
-                        return $ch
+# Gibt den Key vom gewählten Eintrag zurück oder $escapeKey (Esc), sonst nichts.
+# Fallback auf Texteingabe, wenn keine interaktive Konsole da ist
+# (umgeleitet, NO_COLOR, ReadKey geht nicht). Wirft, wenn keine Eingabe kommt.
+function Invoke-CursorMenu([string]$name, $items, [string]$escapeKey = 'z') {
+    $items = @($items | Where-Object { $_ })
+    $reason = ''
+    if ($script:InputRedirected) { $reason = 'Eingabe ist umgeleitet' }
+    elseif ($script:NoColor) { $reason = 'NO_COLOR oder umgeleitete Ausgabe' }
+    else {
+        $selected = 0
+        if ($script:MenuSelection.ContainsKey($name)) {
+            $selected = [Math]::Max(0, [Math]::Min([int]$script:MenuSelection[$name], $items.Count - 1))
+        }
+        $startRow = $null
+        try { $startRow = [Console]::CursorTop } catch { }
+        try {
+            try { [Console]::CursorVisible = $false } catch { }
+            while ($true) {
+                if ($null -ne $startRow) {
+                    try { [Console]::SetCursorPosition(0, $startRow) } catch { $startRow = $null }
+                }
+                Write-CursorMenuItems $items $selected
+                # am unteren Rand hat das Zeichnen gescrollt: Startzeile von unten neu rechnen
+                if ($null -ne $startRow) { $startRow = [Math]::Max(0, [Console]::CursorTop - $items.Count - 1) }
+                $key = & $script:ReadKey
+                $picked = $null
+                switch ($key.Key) {
+                    'UpArrow'   { $selected = Move-MenuSelection $selected $items.Count -1 }
+                    'DownArrow' { $selected = Move-MenuSelection $selected $items.Count 1 }
+                    'Enter'     { if ($items.Count) { $picked = [string]$items[$selected].Key } }
+                    'Escape'    { $picked = $escapeKey }
+                    default {
+                        # Hotkey vom Eintrag geht vor j/k, unbekannte Tasten machen nichts
+                        $ch = [string]$key.KeyChar
+                        $hit = $items | Where-Object { [string]$_.Key -eq $ch } | Select-Object -First 1
+                        if ($hit) { $picked = [string]$hit.Key }
+                        elseif ($ch -eq $escapeKey) { $picked = $escapeKey }
+                        elseif ($ch -eq 'k') { $selected = Move-MenuSelection $selected $items.Count -1 }
+                        elseif ($ch -eq 'j') { $selected = Move-MenuSelection $selected $items.Count 1 }
                     }
                 }
+                if ($null -ne $picked) {
+                    $script:MenuSelection[$name] = $selected
+                    return $picked
+                }
             }
+        } catch {
+            $reason = "Cursor-Menü geht hier nicht: $($_.Exception.Message)"
+        } finally {
+            try { [Console]::CursorVisible = $true } catch { }
         }
-    } catch {
-        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
-        Write-Host ''
-        return (Read-MenuChoice)
-    } finally {
-        try { [Console]::CursorVisible = $true } catch { }
+    }
+
+    Show-SafeColorText "  (Texteingabe, $reason)" -Color Muted
+    foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
+    Write-Host ''
+    while ($true) {
+        $answer = Read-MenuChoice
+        $hit = $items | Where-Object { [string]$_.Key -eq $answer } | Select-Object -First 1
+        if ($hit) { return [string]$hit.Key }
+        if ($answer -eq $escapeKey) { return $escapeKey }
+        Show-SafeColorText "  '$answer' gibt es nicht ($escapeKey = zurück)" -Color Warn
     }
 }
 # === END embedded RelaxedIT.ConsoleMenu ===
@@ -653,7 +664,7 @@ function Write-ListInfo {
     }
 }
 
-# Eigene Webliste aufnehmen (Menü [l] / -AddList): erst prüfen, dann speichern.
+# Eigene Webliste aufnehmen (Menü [3] > [2] / -AddList): erst prüfen, dann speichern.
 function Add-CustomList([string]$value) {
     $url = Resolve-ListUrl $value $Branch
     if (-not $url) { Show-SafeColorText 'Kein Link angegeben.' -Color Action; return $false }
@@ -1621,7 +1632,7 @@ function Add-SoftwareInteractive([string]$link) {
     return $row
 }
 
-# Eigene Weblisten verwalten (Menü [l])
+# Eigene Weblisten verwalten (Menü [3] > [2])
 function Show-CustomLists {
     while ($true) {
         Clear-Screen
@@ -1661,7 +1672,7 @@ function Show-CustomLists {
 
 # --- Menü, max. 7 Einträge je Ebene ------------------------------------------
 # Hauptmenü: [1] Updates, [2] Apps, [3] Software & Listen, [4] Status,
-# [5] Einstellungen, [6] Wartung, [q] Beenden. Alte Hotkeys a/l/e/s gehen weiter.
+# [5] Einstellungen, [6] Wartung, [q] Beenden.
 function Write-MenuHeader([string]$breadcrumb) {
     Clear-Screen
     Show-SafeColorText '==========================================================' -Color Nav
@@ -1866,12 +1877,7 @@ function Show-Menu($apps, $state) {
             '4' { Update-MenuRows }
             '5' { Show-SettingsMenu }
             '6' { Show-MaintenanceMenu }
-            'a' { Invoke-MenuAddSoftware }
-            'l' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
-            'e' { Invoke-MenuConfigure }
-            's' { if ($script:SelfStaged) { Start-SelfApply $script:SelfStaged.Staging $true; $script:MenuExit = $true } else { Start-SelfUpdateJob; Wait-Enter } }
             { $_ -in 'q', 'z' } { return }
-            ''  { }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
     }
