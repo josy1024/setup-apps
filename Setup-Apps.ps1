@@ -367,9 +367,28 @@ function Move-LegacySettings {
 }
 Move-LegacySettings
 
+# Schema-Version von Config/State: fehlend = 1 (alte Dateien), hoeher als
+# bekannt = Warnung und nicht blind ueberschreiben (neueres setup-apps war da).
+$script:SchemaVersion = 1
+function Get-SchemaVersion($obj) {
+    if ($obj -and $obj.PSObject.Properties['schema']) {
+        $v = 0
+        if ([int]::TryParse([string]$obj.schema, [ref]$v)) { return $v }
+    }
+    return 1
+}
+function Test-SchemaSupported([int]$version) { return ($version -le $script:SchemaVersion) }
+
 function Read-Config {
     if (Test-Path $ConfigFile) {
-        try { return (Get-Content $ConfigFile -Raw | ConvertFrom-Json) } catch { Write-Warning "Konfiguration unlesbar: $ConfigFile" }
+        try {
+            $cfg = (Get-Content $ConfigFile -Raw | ConvertFrom-Json)
+            if (-not (Test-SchemaSupported (Get-SchemaVersion $cfg))) {
+                $script:ConfigSchemaTooNew = $true
+                Write-Warning "Konfiguration hat Schema $(Get-SchemaVersion $cfg), dieses setup-apps kennt nur $script:SchemaVersion - wird nicht ueberschrieben: $ConfigFile"
+            }
+            return $cfg
+        } catch { Write-Warning "Konfiguration unlesbar: $ConfigFile" }
     }
     return $null
 }
@@ -379,8 +398,9 @@ function Save-Config([string]$appDir, [string]$listUrl, $customLists) {
         $old = Read-Config
         $customLists = if ($old -and $old.PSObject.Properties['CustomLists']) { @($old.CustomLists) } else { @() }
     }
+    if ($script:ConfigSchemaTooNew) { Write-Warning "Konfiguration nicht gespeichert (Schema zu neu): $ConfigFile"; return }
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
-    [pscustomobject]@{ AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists) } |
+    [pscustomobject]@{ schema = $script:SchemaVersion; AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists) } |
         ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
     Show-SafeColorText "Gespeichert: $ConfigFile" -Color Muted
 }
@@ -901,6 +921,10 @@ function Invoke-SelfUpdate {
 function Get-State {
     if (Test-Path $StateFile) {
         $obj = Get-Content $StateFile -Raw | ConvertFrom-Json
+        if (-not (Test-SchemaSupported (Get-SchemaVersion $obj))) {
+            $script:StateSchemaTooNew = $true
+            Write-Warning "Installationsstand hat Schema $(Get-SchemaVersion $obj), dieses setup-apps kennt nur $script:SchemaVersion - wird nicht ueberschrieben: $StateFile"
+        }
         $ht = @{}
         foreach ($p in $obj.PSObject.Properties) { $ht[$p.Name] = $p.Value }
         return $ht
@@ -909,6 +933,8 @@ function Get-State {
 }
 
 function Save-State($state) {
+    if ($script:StateSchemaTooNew) { Write-Warning "Installationsstand nicht gespeichert (Schema zu neu): $StateFile"; return }
+    $state['schema'] = $script:SchemaVersion
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     $state | ConvertTo-Json -Depth 5 | Set-Content -Path $StateFile -Encoding UTF8
 }
@@ -1134,6 +1160,32 @@ function Set-ScriptShortcut {
     if ($changed) { Write-Host "Verknüpfung: $lnk" }
 }
 
+# Transaktionaler Install: erst in Staging unter dem Cache entpacken, dann
+# per Rename in den Versionsordner tauschen. Schlaegt etwas fehl, bleiben
+# bisherige Version, Junction und State unangetastet.
+function Get-InstallStagingPath([string]$cacheDir, [string]$name, [string]$version, [string]$id) {
+    return (Join-Path $cacheDir "staging\install-$name-$version-$id")
+}
+# Ordner nur vertrauen, wenn der State ihn als installiert kennt; sonst kann
+# er ein Rest eines abgebrochenen Laufs sein und wird ersetzt.
+function Test-InstallFolderTrusted($stateEntry, [string]$folder) {
+    return [bool]($stateEntry -and $stateEntry.Folder -eq $folder)
+}
+function Move-StagedInstall([string]$staging, [string]$dest) {
+    $aside = $null
+    if (Test-Path $dest) {
+        $aside = "$dest.old-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+        Move-Item $dest $aside
+    }
+    try {
+        Move-Item $staging $dest
+    } catch {
+        if ($aside -and (Test-Path $aside) -and -not (Test-Path $dest)) { Move-Item $aside $dest }
+        throw
+    }
+    if ($aside -and (Test-Path $aside)) { Remove-Item $aside -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Install-App($app, $latest, $state) {
     $folder = "$($app.Name)-$($latest.Version)"
     $dest = Join-Path $AppDir $folder
@@ -1141,11 +1193,20 @@ function Install-App($app, $latest, $state) {
     Show-SafeColorText "== $($app.Name) $($latest.Version)" -Color Nav
     if ($DryRun) { Write-Host "  [DryRun] würde $($latest.File) nach $dest installieren"; return }
 
-    if (-not (Test-Path $dest)) {
-        $file = Save-Download $latest
-        Expand-Package $file $dest
-    } else {
+    if ((Test-Path $dest) -and (Test-InstallFolderTrusted $state[$app.Name] $folder)) {
         Write-Host "  Ordner existiert schon: $dest"
+    } else {
+        $file = Save-Download $latest
+        $staging = Get-InstallStagingPath $CacheDir $app.Name $latest.Version ([guid]::NewGuid().ToString('N').Substring(0, 8))
+        try {
+            New-Item -ItemType Directory -Path (Split-Path $staging -Parent) -Force | Out-Null
+            Expand-Package $file $staging
+            Move-StagedInstall $staging $dest
+        } catch {
+            if (Test-Path $staging) { Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path "$staging.tmp") { Remove-Item "$staging.tmp" -Recurse -Force -ErrorAction SilentlyContinue }
+            throw
+        }
     }
 
     $link = Join-Path $AppDir $app.Name

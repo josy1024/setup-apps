@@ -227,6 +227,12 @@ good copy is used when the API is unreachable or rate-limited. Set
 `GITHUB_TOKEN` to raise the limit from 60 to 5000 requests/hour. Downloads
 are SHA256-checked against the release asset digest whenever GitHub
 provides one.
+Installs are transactional: the package is extracted to staging under
+`setup-apps-Cache` first and only then swapped into the version folder
+(an existing partial folder is renamed aside and replaced); install
+state is written last, after junction and shortcut. Config and state
+files carry `"schema": 1`; files without it are read as schema 1, a
+newer schema is warned about and never overwritten blindly.
 
 ## Architecture
 

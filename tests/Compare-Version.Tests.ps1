@@ -1,12 +1,13 @@
-BeforeAll {
+﻿BeforeAll {
     # nur die Versionsfunktionen aus dem Skript laden, ohne es auszuführen
     $script = Join-Path $PSScriptRoot '..\Setup-Apps.ps1'
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$null)
+    $script:SchemaVersion = 1
     $script:SemanticColors = @{ Nav = 'Cyan'; Action = 'Yellow'; Warn = 'Yellow'; Ok = 'Green'; Error = 'Red'; Muted = 'Gray'; Text = 'White' }
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh', 'Get-SchemaVersion', 'Test-SchemaSupported', 'Get-InstallStagingPath', 'Test-InstallFolderTrusted'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -261,5 +262,33 @@ Describe 'GitHub-API-Cache' {
         Test-CacheFresh '2026-12-22T11:50:00' $now | Should -BeTrue
         Test-CacheFresh '2026-12-22T11:40:00' $now | Should -BeFalse
         Test-CacheFresh 'kaputt' $now | Should -BeFalse
+    }
+}
+
+Describe 'Schema-Version' {
+    It 'fehlendes schema ist 1 (alte Dateien)' {
+        Get-SchemaVersion ([pscustomobject]@{ AppDir = 'C:\Setup\app' }) | Should -Be 1
+        Get-SchemaVersion $null | Should -Be 1
+    }
+    It 'schema wird gelesen' {
+        Get-SchemaVersion ([pscustomobject]@{ schema = 1 }) | Should -Be 1
+        Get-SchemaVersion ([pscustomobject]@{ schema = 2 }) | Should -Be 2
+        Get-SchemaVersion ([pscustomobject]@{ schema = 'kaputt' }) | Should -Be 1
+    }
+    It 'hoeheres Schema ist nicht unterstuetzt' {
+        Test-SchemaSupported 1 | Should -BeTrue
+        Test-SchemaSupported 2 | Should -BeFalse
+    }
+}
+
+Describe 'Transaktionaler Install' {
+    It 'Staging liegt unter dem Cache' {
+        Get-InstallStagingPath 'C:\Setup\app\setup-apps-Cache' 'FreeCAD' '26.3' 'abc123' |
+            Should -Be 'C:\Setup\app\setup-apps-Cache\staging\install-FreeCAD-26.3-abc123'
+    }
+    It 'Ordner nur mit State-Eintrag vertrauen' {
+        Test-InstallFolderTrusted ([pscustomobject]@{ Folder = 'FreeCAD-26.3' }) 'FreeCAD-26.3' | Should -BeTrue
+        Test-InstallFolderTrusted ([pscustomobject]@{ Folder = 'FreeCAD-26.2' }) 'FreeCAD-26.3' | Should -BeFalse
+        Test-InstallFolderTrusted $null 'FreeCAD-26.3' | Should -BeFalse
     }
 }
