@@ -140,6 +140,10 @@ updates).
 
 Parameters win over `setup-apps.config.json`, which wins over the defaults.
 
+Exit codes for tasks: `0` = done or nothing to do, `1` = refused (elevated without
+`-AllowElevated`) or aborted, `2` = at least one app could not be checked or installed,
+an unknown name after `-Install`, or `-SelfUpdate` failed.
+
 ```powershell
 .\Setup-Apps.ps1 -List
 .\Setup-Apps.ps1 -Update

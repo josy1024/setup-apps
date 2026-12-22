@@ -93,7 +93,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.5.0'
+$script:Version = '1.5.1'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -492,10 +492,14 @@ function Get-ApiCacheName([string]$uri) {
     return (([BitConverter]::ToString($bytes) -replace '-', '').ToLower() + '.json')
 }
 
-function Test-CacheFresh([string]$fetched, [datetime]$now, [int]$ttlMinutes = 15) {
+# $fetched ohne Typ: pwsh 7 macht beim JSON-Lesen aus dem Text ein [datetime]. Als
+# [string] käme 01/05/2027 an, und deutsches Windows liest daraus den 1. Mai.
+function Test-CacheFresh($fetched, [datetime]$now, [int]$ttlMinutes = 15) {
     $t = [datetime]::MinValue
-    if (-not [datetime]::TryParse($fetched, [ref]$t)) { return $false }
-    return (($now - $t).TotalMinutes -lt $ttlMinutes)
+    if ($fetched -is [datetime]) { $t = $fetched }
+    elseif (-not [datetime]::TryParse([string]$fetched, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$t)) { return $false }
+    $age = ($now - $t).TotalMinutes
+    return ($age -ge 0 -and $age -lt $ttlMinutes)   # Zukunft (Uhr verstellt) = abgelaufen
 }
 
 function Invoke-GitHubApi([string]$uri) {
@@ -811,7 +815,8 @@ function Start-SelfApply([string]$staging, [bool]$restart) {
     $updater = Join-Path $env:TEMP ("setup-apps-apply-" + [guid]::NewGuid().ToString('N') + '.ps1')
     Set-Content -Path $updater -Value (Get-SelfUpdaterScript) -Encoding UTF8
     $target = Get-SelfInstallDir $ScriptDir
-    $log = Join-Path (if ($CacheDir) { $CacheDir } else { Join-Path $AppDir 'setup-apps-Cache' }) 'self-update.log'
+    $logDir = if ($CacheDir) { $CacheDir } else { Join-Path $AppDir 'setup-apps-Cache' }
+    $log = Join-Path $logDir 'self-update.log'
     Write-SelfLog "Wende Update an: $staging -> $target (Neustart: $restart)"
     $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$target`" -Log `"$log`""
     if ($restart) { $args += ' -Restart' }
@@ -821,6 +826,7 @@ function Start-SelfApply([string]$staging, [bool]$restart) {
 # Hintergrund-Job: neuestes Release laden und stagen, Menü bleibt bedienbar.
 function Start-SelfUpdateJob {
     if ($script:SelfJob -and $script:SelfJob.State -eq 'Running') { return }
+    if ($DryRun) { Show-SafeColorText '[DryRun] würde das setup-apps-Update laden.' -Color Muted; return }
     if (Test-Path (Join-Path $ScriptDir '.git')) { Invoke-SelfUpdate; return }
     $appDir = $CacheDir; $scriptDir = $ScriptDir
     $script:SelfJob = Start-Job -ScriptBlock {
@@ -876,14 +882,26 @@ function Receive-SelfUpdateJob {
     return $false
 }
 
+# Git-Checkout: nur per git pull, nie das Paket über lokale Änderungen kopieren.
+function Update-GitCheckout {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { throw "git fehlt, der Checkout $ScriptDir wird nicht angefasst." }
+    & $git.Source -C $ScriptDir pull --ff-only | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "git pull in $ScriptDir fehlgeschlagen (Exitcode $LASTEXITCODE)." }
+    Show-SafeColorText 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -Color Ok
+}
+
+# Setzt $script:SelfFailed, damit -SelfUpdate mit Exitcode 2 enden kann.
 function Invoke-SelfUpdate {
+    $script:SelfFailed = $false
     if (Test-Path (Join-Path $ScriptDir '.git')) {
-        $git = Get-Command git -ErrorAction SilentlyContinue
-        if ($git) {
-            & $git.Source -C $ScriptDir pull --ff-only
-            if ($LASTEXITCODE -eq 0) { Show-SafeColorText 'Skript aktualisiert. Bitte neu starten, damit Änderungen greifen.' -Color Ok }
-            return
+        if ($DryRun) { Show-SafeColorText "[DryRun] würde git pull in $ScriptDir machen." -Color Muted; return }
+        try { Update-GitCheckout }
+        catch {
+            $script:SelfFailed = $true
+            Show-SafeColorText "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -Color Error
         }
+        return
     }
     Show-SafeColorText 'Suche neuestes setup-apps-Paket ...' -Color Muted
     try {
@@ -895,6 +913,7 @@ function Invoke-SelfUpdate {
             Show-SafeColorText "setup-apps $script:Version ist aktuell." -Color Ok
             return
         }
+        if ($DryRun) { Show-SafeColorText "[DryRun] würde setup-apps $version laden und anwenden." -Color Muted; return }
         $sha = $null
         if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7) }
         $latest = [pscustomobject]@{ Version = $version; Url = $asset.browser_download_url; File = $asset.name; Sha256 = $sha }
@@ -912,6 +931,7 @@ function Invoke-SelfUpdate {
         Start-SelfApply $staging $false
         Show-SafeColorText "Update wird nach Prozessende angewendet, nächster Lauf ist $version." -Color Muted
     } catch {
+        $script:SelfFailed = $true
         Show-SafeColorText "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -Color Error
         Write-Host 'Manuell: irm https://raw.githubusercontent.com/josy1024/setup-apps/main/install.ps1 | iex'
     }
@@ -920,7 +940,15 @@ function Invoke-SelfUpdate {
 
 function Get-State {
     if (Test-Path $StateFile) {
-        $obj = Get-Content $StateFile -Raw | ConvertFrom-Json
+        $text = Get-Content $StateFile -Raw
+        try { $obj = $text | ConvertFrom-Json }
+        catch {
+            # halb geschrieben (Reboot, Platte voll): weglegen statt bei jedem Lauf abbrechen.
+            # Was installiert ist, erkennt Get-Installed dann an den Ordnern.
+            Move-Item $StateFile "$StateFile.kaputt" -Force
+            Write-Warning "Installationsstand unlesbar, weggelegt als $StateFile.kaputt. Installierte Versionen kommen jetzt aus den Ordnernamen, -Prune kennt die alten Versionen nicht mehr."
+            return @{}
+        }
         if (-not (Test-SchemaSupported (Get-SchemaVersion $obj))) {
             $script:StateSchemaTooNew = $true
             Write-Warning "Installationsstand hat Schema $(Get-SchemaVersion $obj), dieses setup-apps kennt nur $script:SchemaVersion - wird nicht ueberschrieben: $StateFile"
@@ -936,7 +964,10 @@ function Save-State($state) {
     if ($script:StateSchemaTooNew) { Write-Warning "Installationsstand nicht gespeichert (Schema zu neu): $StateFile"; return }
     $state['schema'] = $script:SchemaVersion
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
-    $state | ConvertTo-Json -Depth 5 | Set-Content -Path $StateFile -Encoding UTF8
+    # erst daneben schreiben, dann tauschen: ein Abbruch lässt die alte Datei heil
+    $tmp = "$StateFile.tmp"
+    $state | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding UTF8
+    Move-Item $tmp $StateFile -Force
 }
 
 # Version aus Tag: alles ab der ersten Ziffer (version_3.0.0-beta1 -> 3.0.0-beta1)
@@ -1409,13 +1440,20 @@ function Write-StatusTable($rows, $marked) {
 }
 
 function Invoke-Install($rows, $state) {
-    $todo = @($rows | Where-Object { $_.Status -ne 'FEHLER' })
-    if ($todo.Count -eq 0) { Write-Host 'Nichts zu tun.'; return $true }
+    # nicht prüfbar ist nicht "nichts zu tun": zählt als Fehler
     $failed = @()
+    foreach ($r in @($rows | Where-Object { $_.Status -eq 'FEHLER' })) {
+        Show-SafeColorText "  Nicht geprüft: $($r.Name) ($($r.Neueste))" -Color Error
+        $failed += $r.Name
+    }
+    $todo = @($rows | Where-Object { $_.Status -ne 'FEHLER' })
+    if ($todo.Count -eq 0 -and -not $failed) { Write-Host 'Nichts zu tun.'; return $true }
     foreach ($r in $todo) {
         try {
             if (Test-SelfApp $r.App) {
-                if ($Interactive) { Start-SelfUpdateJob }
+                if ($DryRun) { Write-Host "  [DryRun] würde setup-apps auf $($r.Latest.Version) aktualisieren" }
+                elseif ($Interactive) { Start-SelfUpdateJob }
+                elseif (Test-Path (Join-Path $ScriptDir '.git')) { Update-GitCheckout }
                 else {
                     $staging = Stage-SelfUpdate $r.Latest
                     Start-SelfApply $staging $false
@@ -1840,7 +1878,11 @@ function Show-Menu($apps, $state) {
 }
 
 # --- Ablauf ------------------------------------------------------------------
-if ($SelfUpdate) { Invoke-SelfUpdate; return }
+if ($SelfUpdate) {
+    Invoke-SelfUpdate
+    if ($script:SelfFailed) { exit 2 }
+    return
+}
 if ($AddList) { [void](Add-CustomList $AddList) }
 
 $apps  = Import-AppList
@@ -1885,16 +1927,17 @@ if ($Check) {
 if ($AddList -and -not ($Update -or $All -or $Install)) { return }
 
 $selected = @()
+$unknown = @()
 if ($Install) {
     foreach ($n in $Install) {
         $hit = $rows | Where-Object { $_.Name -eq $n }
-        if ($hit) { $selected += $hit } else { Write-Warning "Unbekannt: $n" }
+        if ($hit) { $selected += $hit } else { Write-Warning "Unbekannt: $n"; $unknown += $n }
     }
 } elseif ($All) {
     $selected = $rows
 } else {
-    $selected = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update' })
+    $selected = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update', 'FEHLER' })
 }
 
-if (-not (Invoke-Install $selected $state)) { exit 2 }
+if (-not (Invoke-Install $selected $state) -or $unknown) { exit 2 }
 [void](Invoke-Optimization $apps $state $false)
