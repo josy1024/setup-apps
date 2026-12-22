@@ -112,7 +112,8 @@ Describe 'Unbeaufsichtigter Lauf' {
             $root = New-SetupAppsRoot $Rows
             try {
                 $env:SETUP_APPS_CONFIG_DIR = Join-Path $root 'cfg'
-                Invoke-SetupApps $root $Arguments | Should -Be $Expected -Because (Get-Content (Join-Path $root 'out.log') -Raw)
+                $code = Invoke-SetupApps $root $Arguments
+                $code | Should -Be $Expected -Because (Get-Content (Join-Path $root 'out.log') -Raw)
             } finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
