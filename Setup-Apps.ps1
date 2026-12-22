@@ -9,8 +9,13 @@
   liegt eine Verknüpfung unter "Portable Apps", dazu der Eintrag "Setup-Apps Script"
   für dieses Skript selbst.
 
-  Erhöht läuft das Skript nur mit -AllowElevated (Alias -AllowAdmin), gedacht für die
-  Integration in einen System-Updater (z.B. RelaxedIT.Update.Task). Erhöht werden keine
+  Automatisch: -InstallTask (Menü [6] > [5]) legt einen täglichen Task für den
+  angemeldeten Benutzer an, ohne Adminrechte. Er aktualisiert nur, was installiert
+  ist, und loggt nach <AppDir>\setup-apps-Cache\logs.
+
+  Als SYSTEM läuft das Skript nie: es liegt in einem Ordner, den der Benutzer
+  ändern darf, er könnte sonst eigenen Code als SYSTEM starten.
+  Erhöht läuft es nur mit -AllowElevated (Alias -AllowAdmin). Erhöht werden keine
   Startmenü-Verknüpfungen angelegt, sie würden im Profil des erhöhten Kontos landen
   statt beim Benutzer; der Eintrag "Setup-Apps Script" entsteht beim nächsten
   normalen Lauf.
@@ -58,7 +63,8 @@
   .\Setup-Apps.ps1 -Configure               # Einrichtung erneut
   .\Setup-Apps.ps1 -SelfUpdate              # selbst aktualisieren (Release-ZIP, im Checkout git pull)
   .\Setup-Apps.ps1 -Check                   # Optimierung: Programme da, Junction/Verknuepfung aktuell?
-  .\Setup-Apps.ps1 -Update -AllowElevated   # System-Updater-Task, erhöht, ohne Startmenü
+  .\Setup-Apps.ps1 -Update -InstalledOnly   # nur aktualisieren, was schon installiert ist
+  .\Setup-Apps.ps1 -InstallTask             # täglich automatisch aktualisieren (-RemoveTask = aus)
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
 #>
@@ -67,6 +73,10 @@ param(
     [string[]]$Install,
     [switch]$All,
     [switch]$Update,
+    [switch]$InstalledOnly,
+    [switch]$Log,
+    [switch]$InstallTask,
+    [switch]$RemoveTask,
     [switch]$List,
     [switch]$DryRun,
     [switch]$Prune,
@@ -96,8 +106,8 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.5.1'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $Help)
+$script:Version = '1.6.0'
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
 # embedded-sha256: 5e273b9b44f3a998f6a34e54897ed0b01935bc9c8f9f9777ee1ced67742a93ba
@@ -278,7 +288,7 @@ function Show-Help {
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = '                          # Menue'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-List'; Color = 'Action' }, @{ Text = '                    # Status aller Apps'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Update'; Color = 'Action' }, @{ Text = '                  # veraltete/fehlende installieren'; Color = 'Muted' })
-        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Update -AllowElevated'; Color = 'Action' }, @{ Text = '   # System-Updater-Task'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-InstallTask'; Color = 'Action' }, @{ Text = '             # täglich automatisch aktualisieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Add'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<github-link>'; Color = 'Error' }, @{ Text = '       # Software per Link aufnehmen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-AddList'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<weblink>'; Color = 'Error' }, @{ Text = '       # eigene Webliste aufnehmen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Install'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<Name,Name>'; Color = 'Error' }, @{ Text = '       # bestimmte Apps installieren'; Color = 'Muted' })
@@ -297,11 +307,17 @@ function Show-Help {
 if ($Help) { Show-Help; return }
 
 # --- nur als Benutzer --------------------------------------------------------
-$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ($identity.IsSystem) {
+    Show-SafeColorText 'setup-apps läuft nicht als SYSTEM: der Benutzer darf dieses Skript ändern und könnte damit SYSTEM werden.' -Color Error
+    Write-Host 'Automatische Updates als Benutzer einrichten: Setup-Apps.ps1 -InstallTask'
+    exit 1
+}
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
 $script:Elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($script:Elevated -and -not $AllowElevated) {
     Show-SafeColorText 'Dieses Skript ist für Portable Apps und läuft nur als normaler Benutzer (nicht "Als Administrator").' -Color Error
-    Write-Host 'Bitte in einem normalen Terminal starten (oder bewusst mit -AllowElevated, z.B. aus einem System-Updater-Task).'
+    Write-Host 'Bitte in einem normalen Terminal starten (oder bewusst mit -AllowElevated).'
     exit 1
 }
 if ($script:Elevated) {
@@ -526,7 +542,7 @@ function Invoke-GitHubApi([string]$uri) {
     $headers = Get-GitHubHeaders
     if ($cached -and $cached.ETag) { $headers['If-None-Match'] = $cached.ETag }
     try {
-        $resp = Invoke-WebRequest -Uri $uri -Headers $headers -UseBasicParsing
+        $resp = Invoke-WebRequest -Uri $uri -Headers $headers -UseBasicParsing -TimeoutSec 30
         $etag = $null
         if ($resp.Headers -and $resp.Headers['ETag']) { $etag = @($resp.Headers['ETag'])[0] }
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -801,7 +817,7 @@ function Stage-SelfUpdate($latest) {
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     try {
         $zip = Join-Path $tmp $latest.File
-        Invoke-WebRequest -Uri $latest.Url -OutFile $zip -UseBasicParsing -Headers (Get-GitHubHeaders)
+        Invoke-WebRequest -Uri $latest.Url -OutFile $zip -UseBasicParsing -TimeoutSec 300 -Headers (Get-GitHubHeaders)
         if ($latest.Sha256) {
             $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
             if ($hash -ne $latest.Sha256.ToLower()) { throw 'SHA256 stimmt nicht, Update abgebrochen.' }
@@ -844,7 +860,7 @@ function Start-SelfUpdateJob {
         param($appDir, $scriptDir)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $headers = @{ 'User-Agent' = 'setup-apps' }
-        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers $headers
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers $headers -TimeoutSec 30
         $asset = $rel.assets | Where-Object { $_.name -match '^setup-apps-.*\.zip$' } | Select-Object -First 1
         if (-not $asset) { throw 'Kein setup-apps-*.zip im neuesten Release.' }
         $version = $rel.tag_name -replace '^v', ''
@@ -855,7 +871,7 @@ function Start-SelfUpdateJob {
             New-Item -ItemType Directory -Path $tmp -Force | Out-Null
             try {
                 $zip = Join-Path $tmp $asset.name
-                Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers $headers
+                Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing -TimeoutSec 300 -Headers $headers
                 if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') {
                     $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
                     if ($hash -ne $asset.digest.Substring(7).ToLower()) { throw 'SHA256 stimmt nicht, Update abgebrochen.' }
@@ -1081,17 +1097,19 @@ function Compare-Version([string]$a, [string]$b) {
 
 # Installierte Version: aus State, sonst aus vorhandenen Ordnern <Name>-<ziffer...>
 function Get-Installed($app, $state) {
+    $folder = Get-InstalledFolder $app $state
+    if (-not $folder) { return $null }
     $s = $state[$app.Name]
-    if ($s -and $s.Version -and (Test-Path (Join-Path $AppDir $s.Folder))) { return $s.Version }
-    $pattern = '^' + [regex]::Escape($app.Name) + '[-_](\d.*)$'
-    # bei mehreren Ordnern die höchste Version nehmen
-    $best = $null
-    foreach ($d in (Get-ChildItem $AppDir -Directory -ErrorAction SilentlyContinue)) {
-        if ($d.Name.EndsWith('.tmp') -or $d.Name -notmatch $pattern) { continue }
-        $v = $Matches[1]
-        if (-not $best -or (Compare-Version $v $best) -gt 0) { $best = $v }
-    }
-    return $best
+    if ($s -and $s.Version -and $s.Folder -eq $folder) { return $s.Version }
+    return $folder.Substring($app.Name.Length + 1)
+}
+
+# Archive werden nach der Installation gelöscht; was liegen blieb (Abbruch, alte
+# Versionen von setup-apps), fliegt nach 30 Tagen raus.
+function Clear-OldDownloads([int]$days = 30) {
+    if (-not (Test-Path $DownloadDir)) { return }
+    Get-ChildItem $DownloadDir -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$days) } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function Save-Download($latest) {
@@ -1109,10 +1127,11 @@ function Save-Download($latest) {
     $part = "$target.part"
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if ($curl) {
-        & $curl.Source -L --fail --retry 3 --progress-bar -o $part $latest.Url
+        # kein Gesamtlimit (große Pakete, langsame Leitung), aber Abbruch bei 60 s Stillstand
+        & $curl.Source -L --fail --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 --progress-bar -o $part $latest.Url
         if ($LASTEXITCODE -ne 0) { throw "Download fehlgeschlagen (curl $LASTEXITCODE)." }
     } else {
-        Invoke-WebRequest -Uri $latest.Url -OutFile $part -UseBasicParsing
+        Invoke-WebRequest -Uri $latest.Url -OutFile $part -UseBasicParsing -TimeoutSec 1800
     }
     if ($latest.Sha256) {
         $hash = (Get-FileHash $part -Algorithm SHA256).Hash
@@ -1244,6 +1263,7 @@ function Install-App($app, $latest, $state) {
             New-Item -ItemType Directory -Path (Split-Path $staging -Parent) -Force | Out-Null
             Expand-Package $file $staging
             Move-StagedInstall $staging $dest
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
         } catch {
             if (Test-Path $staging) { Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue }
             if (Test-Path "$staging.tmp") { Remove-Item "$staging.tmp" -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1310,12 +1330,23 @@ function Find-AppExe($app, [string]$baseDir) {
 }
 
 function Get-InstalledFolder($app, $state) {
-    $s = $state[$app.Name]
-    if ($s -and $s.Folder -and (Test-Path (Join-Path $AppDir $s.Folder))) { return $s.Folder }
     $pattern = '^' + [regex]::Escape($app.Name) + '[-_](\d.*)$'
+    $s = $state[$app.Name]
+    if ($s -and $s.Folder -and (Test-Path (Join-Path $AppDir $s.Folder))) {
+        # Zeigt die Junction auf eine neuere Version als der State, war ein anderes Konto
+        # dran oder der Lauf brach vor dem State ab. Dann gilt die Junction.
+        $link = Get-Item (Join-Path $AppDir $app.Name) -Force -ErrorAction SilentlyContinue
+        $target = if ($link) { [string]@($link.Target)[0] } else { '' }
+        if ($target -and (Test-Path $target)) {
+            $leaf = Split-Path $target -Leaf
+            if ($leaf -match $pattern -and (Compare-Version $Matches[1] $s.Version) -gt 0) { return $leaf }
+        }
+        return $s.Folder
+    }
+    # bei mehreren Ordnern die höchste Version nehmen
     $best = $null; $bestFolder = $null
     foreach ($d in (Get-ChildItem $AppDir -Directory -ErrorAction SilentlyContinue)) {
-        if ($d.Name.EndsWith('.tmp') -or $d.Name -notmatch $pattern) { continue }
+        if ($d.Name -match '\.tmp$|\.old-[0-9a-f]{8}$' -or $d.Name -notmatch $pattern) { continue }
         $v = $Matches[1]
         if (-not $best -or (Compare-Version $v $best) -gt 0) { $best = $v; $bestFolder = $d.Name }
     }
@@ -1450,7 +1481,15 @@ function Write-StatusTable($rows, $marked) {
     }
 }
 
+# Was -Update anfasst. Nicht prüfbare Apps (FEHLER) gehen mit, damit der Lauf sie meldet.
+function Select-UpdateRows($rows, [bool]$installedOnly) {
+    $sel = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update', 'FEHLER' })
+    if ($installedOnly) { $sel = @($sel | Where-Object { $_.Installiert }) }
+    return $sel
+}
+
 function Invoke-Install($rows, $state) {
+    if (-not $DryRun) { Clear-OldDownloads }
     # nicht prüfbar ist nicht "nichts zu tun": zählt als Fehler
     $failed = @()
     foreach ($r in @($rows | Where-Object { $_.Status -eq 'FEHLER' })) {
@@ -1478,6 +1517,56 @@ function Invoke-Install($rows, $state) {
     if ($failed) { Show-SafeColorText "Fehlgeschlagen: $($failed -join ', ')" -Color Error; return $false }
     Show-SafeColorText 'Alles erledigt.' -Color Ok
     return $true
+}
+
+# --- Automatisch aktualisieren: eigener Task für den angemeldeten Benutzer ----
+# Bewusst nicht als SYSTEM und nicht im RelaxedIT-Task: gleiche Einstellungen wie im
+# Menü, und niemand bekommt über ein änderbares Skript mehr Rechte.
+function Get-UpdateTaskName { return "setup-apps Update ($env:USERNAME)" }
+
+function Register-UpdateTask {
+    $file = Join-Path (Get-SelfInstallDir $ScriptDir) 'Setup-Apps.ps1'
+    if (-not (Test-Path $file)) { $file = Join-Path $ScriptDir 'Setup-Apps.ps1' }
+    # powershell.exe gibt es auf jedem Windows, pwsh nicht
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$file`" -Update -InstalledOnly -Log"
+    $trigger = New-ScheduledTaskTrigger -Daily -At '12:00'
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $who = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName (Get-UpdateTaskName) -Action $action -Trigger $trigger -Settings $settings -Principal $who `
+        -Description 'setup-apps: installierte Portable Apps aktualisieren' -Force -ErrorAction Stop | Out-Null
+}
+
+function Unregister-UpdateTask {
+    $task = Get-ScheduledTask -TaskName (Get-UpdateTaskName) -ErrorAction SilentlyContinue
+    if ($task) { $task | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop }
+}
+
+function Get-UpdateTaskStatus {
+    try {
+        $task = Get-ScheduledTask -TaskName (Get-UpdateTaskName) -ErrorAction SilentlyContinue
+        if (-not $task) { return 'aus' }
+        $info = $task | Get-ScheduledTaskInfo -ErrorAction Stop
+        switch ([long]$info.LastTaskResult) {
+            267011 { return 'an, noch nicht gelaufen' }
+            267009 { return 'an, läuft gerade' }
+            0 { return "an, zuletzt $($info.LastRunTime.ToString('dd.MM. HH:mm')) ok" }
+            default { return "an, zuletzt $($info.LastRunTime.ToString('dd.MM. HH:mm')) FEHLER (Code $_)" }
+        }
+    } catch { return 'unbekannt' }
+}
+
+# Ausgabe eines unbeaufsichtigten Laufs mitschreiben, ein Log pro Monat, 90 Tage
+function Start-UpdateLog {
+    try {
+        $dir = Join-Path $CacheDir 'logs'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Get-ChildItem $dir -Filter 'update-*.log' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-90) } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Start-Transcript -Path (Join-Path $dir "update-$(Get-Date -Format 'yyyy-MM').log") -Append | Out-Null
+    } catch { Write-Warning "Log nicht schreibbar: $($_.Exception.Message)" }
 }
 
 function Clear-Screen { try { Clear-Host } catch { Write-Host '' } }
@@ -1812,11 +1901,13 @@ function Show-MaintenanceMenu {
         $self = if ($script:SelfStaged) { New-MenuItem '2' 'setup-apps-Update anwenden + neu starten' " ($($script:SelfStaged.Version))" 'Action' 'Text' 'Action' }
                 elseif ($script:SelfJob) { New-MenuItem '2' 'setup-apps-Update lädt im Hintergrund' ' ...' 'Nav' 'Muted' 'Muted' }
                 else { New-MenuItem '2' 'setup-apps selbst aktualisieren' ' (Release-Paket, Hintergrund)' }
+        $taskStatus = Get-UpdateTaskStatus
         $choice = Invoke-CursorMenu 'Wartung' @(
             (New-MenuItem '1' 'Alte Versionen aufräumen' " (behalten: $Keep)")
             $self
             (New-MenuItem '3' 'Ordner öffnen' " $AppDir")
             (New-MenuItem '4' 'Optimierung prüfen' ' (Junction/Verknüpfungen)')
+            (New-MenuItem '5' 'Automatisch aktualisieren' " ($taskStatus)")
             (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
         )
         switch ($choice) {
@@ -1832,6 +1923,14 @@ function Show-MaintenanceMenu {
             }
             '3' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
             '4' { if (-not (Invoke-Optimization $script:MenuApps $script:MenuState $true)) { Show-SafeColorText 'Alles optimal: Programme da, Junctions und Verknüpfungen aktuell.' -Color Ok }; Wait-Enter }
+            '5' {
+                try {
+                    if ($script:Elevated) { Show-SafeColorText 'Bitte als normaler Benutzer einrichten, sonst läuft der Task unter dem Admin-Konto.' -Color Action }
+                    elseif ($taskStatus -eq 'aus') { Register-UpdateTask; Show-SafeColorText 'Eingeschaltet: täglich 12:00, nur installierte Apps. Verpasste Läufe werden nachgeholt.' -Color Ok }
+                    else { Unregister-UpdateTask; Show-SafeColorText 'Ausgeschaltet.' -Color Ok }
+                } catch { Show-SafeColorText "Hat nicht geklappt: $($_.Exception.Message)" -Color Error }
+                Wait-Enter
+            }
             { $_ -in 'z', 'q', '' } { return }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
@@ -1884,6 +1983,13 @@ function Show-Menu($apps, $state) {
 }
 
 # --- Ablauf ------------------------------------------------------------------
+if ($InstallTask -or $RemoveTask) {
+    if ($script:Elevated) { Show-SafeColorText 'Bitte als normaler Benutzer aufrufen, sonst läuft der Task unter dem Admin-Konto.' -Color Error; exit 1 }
+    if ($RemoveTask) { Unregister-UpdateTask } else { Register-UpdateTask }
+    Show-SafeColorText "Automatisch aktualisieren: $(Get-UpdateTaskStatus)" -Color Ok
+    return
+}
+if ($Log) { Start-UpdateLog }
 if ($SelfUpdate) {
     Invoke-SelfUpdate
     if ($script:SelfFailed) { exit 2 }
@@ -1942,7 +2048,7 @@ if ($Install) {
 } elseif ($All) {
     $selected = $rows
 } else {
-    $selected = @($rows | Where-Object { $_.Status -in 'fehlt', 'Update', 'FEHLER' })
+    $selected = @(Select-UpdateRows $rows $InstalledOnly)
 }
 
 if (-not (Invoke-Install $selected $state) -or $unknown) { exit 2 }
