@@ -6,7 +6,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -226,5 +226,25 @@ Describe 'Move-MenuSelection' {
     }
     It 'leer bleibt 0' {
         Move-MenuSelection 0 0 1 | Should -Be 0
+    }
+}
+
+Describe 'Get-SelfInstallDir' {
+    It 'Versionsordner wird flach' {
+        Get-SelfInstallDir 'C:\Setup\app\setup-apps-1.1.0' | Should -Be 'C:\Setup\app\setup-apps'
+    }
+    It 'flach bleibt flach' {
+        Get-SelfInstallDir 'C:\Setup\app\setup-apps' | Should -Be 'C:\Setup\app\setup-apps'
+    }
+    It 'anderer Ordner bleibt' {
+        Get-SelfInstallDir 'C:\dev\setup-apps' | Should -Be 'C:\dev\setup-apps'
+    }
+}
+
+Describe 'Test-SamePath' {
+    It 'gleich trotz Schreibweise und Slash' {
+        Test-SamePath 'C:\Setup\app\FreeCAD\' 'c:\setup\app\freecad' | Should -BeTrue
+        Test-SamePath 'C:\Setup\app\FreeCAD-1.0' 'C:\Setup\app\FreeCAD' | Should -BeFalse
+        Test-SamePath $null 'C:\x' | Should -BeFalse
     }
 }

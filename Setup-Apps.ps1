@@ -57,6 +57,7 @@
   .\Setup-Apps.ps1 -LocalOnly               # ohne Online-Liste
   .\Setup-Apps.ps1 -Configure               # Einrichtung erneut
   .\Setup-Apps.ps1 -SelfUpdate              # selbst aktualisieren (Release-ZIP, im Checkout git pull)
+  .\Setup-Apps.ps1 -Check                   # Optimierung: Programme da, Junction/Verknuepfung aktuell?
   .\Setup-Apps.ps1 -Update -AllowElevated   # System-Updater-Task, erhöht, ohne Startmenü
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
@@ -78,6 +79,7 @@ param(
     [switch]$LocalOnly,
     [switch]$Configure,
     [switch]$SelfUpdate,
+    [switch]$Check,
     [string]$Add,
     [string]$AddList,
     [switch]$Help,
@@ -91,8 +93,8 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.3.0'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Add -or $AddList -or $Help)
+$script:Version = '1.4.0'
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $Help)
 
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
 # Cyan=Navigation/Hotkeys, Yellow=Aktion/Warnung, Green=ok/aktuell,
@@ -183,6 +185,7 @@ function Show-Help {
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-AddList'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<weblink>'; Color = 'Error' }, @{ Text = '       # eigene Webliste aufnehmen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Install'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<Name,Name>'; Color = 'Error' }, @{ Text = '       # bestimmte Apps installieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-SelfUpdate'; Color = 'Action' }, @{ Text = '              # setup-apps selbst aktualisieren'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Check'; Color = 'Action' }, @{ Text = '                   # Optimierung pruefen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Help'; Color = 'Action' }, @{ Text = '                    # diese Hilfe'; Color = 'Muted' })
     )
     Show-SafeColorText -Text 'setup-apps - Portable Apps aus GitHub-Releases, ohne Adminrechte' -Color Nav
@@ -565,6 +568,24 @@ function Select-PackageAsset($assets) {
 # Updater wartet auf das Prozessende, tauscht die Dateien und startet neu.
 $script:SelfJob = $null
 $script:SelfStaged = $null
+$script:SelfError = $null
+$script:SelfPrompted = $null
+
+# Laeuft setup-apps aus setup-apps-<version>, ist das Update-Ziel der
+# flache setup-apps-Ordner daneben, nicht der Versionsordner selbst.
+function Get-SelfInstallDir([string]$scriptDir) {
+    $leaf = Split-Path $scriptDir -Leaf
+    if ($leaf -match '^setup-apps-\d') { return (Join-Path (Split-Path $scriptDir -Parent) 'setup-apps') }
+    return $scriptDir
+}
+
+function Write-SelfLog([string]$text) {
+    try {
+        $dir = if ($CacheDir) { $CacheDir } else { Join-Path $AppDir 'setup-apps-Cache' }
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Add-Content -Path (Join-Path $dir 'self-update.log') -Value "$(Get-Date -Format s) $text" -Encoding UTF8
+    } catch { }
+}
 
 function Test-SelfApp($app) {
     return ($app -and $app.Name -eq 'setup-apps' -and $app.Source -eq 'josy1024/setup-apps')
@@ -578,17 +599,21 @@ function Get-SelfStagingDir([string]$version) {
 # Updater-Skript als Text, damit es testbar ist und ohne laufendes Skript geht
 function Get-SelfUpdaterScript {
     return @'
-param([int]$WaitPid, [string]$Source, [string]$Target, [switch]$Restart)
+param([int]$WaitPid, [string]$Source, [string]$Target, [switch]$Restart, [string]$Log)
+function Log([string]$t) { if ($Log) { try { Add-Content -Path $Log -Value "$(Get-Date -Format s) $t" -Encoding UTF8 } catch { } } }
+Log "Updater startet, Ziel $Target"
 $deadline = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $deadline) {
     if (-not (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 250
 }
+New-Item -ItemType Directory -Path $Target -Force | Out-Null
 foreach ($name in 'Setup-Apps.ps1', 'Setup-Apps.cmd', 'install.ps1', 'apps.csv', 'README.md', 'LICENSE') {
     $src = Join-Path $Source $name
     if (Test-Path $src) { Copy-Item $src -Destination (Join-Path $Target $name) -Force }
 }
 Remove-Item $Source -Recurse -Force -ErrorAction SilentlyContinue
+Log 'Paket angewendet.'
 if ($Restart) { Start-Process (Join-Path $Target 'Setup-Apps.cmd') }
 '@
 }
@@ -625,7 +650,10 @@ function Stage-SelfUpdate($latest) {
 function Start-SelfApply([string]$staging, [bool]$restart) {
     $updater = Join-Path $env:TEMP ("setup-apps-apply-" + [guid]::NewGuid().ToString('N') + '.ps1')
     Set-Content -Path $updater -Value (Get-SelfUpdaterScript) -Encoding UTF8
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$ScriptDir`""
+    $target = Get-SelfInstallDir $ScriptDir
+    $log = Join-Path (if ($CacheDir) { $CacheDir } else { Join-Path $AppDir 'setup-apps-Cache' }) 'self-update.log'
+    Write-SelfLog "Wende Update an: $staging -> $target (Neustart: $restart)"
+    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$target`" -Log `"$log`""
     if ($restart) { $args += ' -Restart' }
     Start-Process powershell.exe -ArgumentList $args -WindowStyle Hidden
 }
@@ -663,6 +691,8 @@ function Start-SelfUpdateJob {
         }
         [pscustomobject]@{ Version = $version; Staging = $staging }
     } -ArgumentList $appDir, $scriptDir
+    $script:SelfError = $null
+    Write-SelfLog 'Self-Update-Job gestartet.'
     Show-SafeColorText 'setup-apps-Update wird im Hintergrund geladen, Menü bleibt bedienbar.' -Color Muted
 }
 
@@ -679,7 +709,9 @@ function Receive-SelfUpdateJob {
         }
         Show-SafeColorText "setup-apps $script:Version ist aktuell." -Color Ok
     } catch {
-        Show-SafeColorText "Selbst-Update fehlgeschlagen: $($_.Exception.Message)" -Color Error
+        $script:SelfError = $_.Exception.Message
+        Write-SelfLog "Selbst-Update-Job fehlgeschlagen: $script:SelfError"
+        Show-SafeColorText "Selbst-Update fehlgeschlagen: $script:SelfError (Log: setup-apps-Cache\self-update.log)" -Color Error
     } finally { Remove-Job $job -Force -ErrorAction SilentlyContinue }
     return $false
 }
@@ -929,16 +961,7 @@ function Test-ShortcutAllowed([bool]$elevated, [bool]$noShortcut) {
 }
 
 function Set-Shortcut($app, [string]$baseDir) {
-    $exe = $null
-    if ($app.Exe) {
-        $direct = Join-Path $baseDir $app.Exe
-        if (Test-Path $direct) { $exe = $direct }
-        else {
-            $found = Get-ChildItem $baseDir -Recurse -Filter (Split-Path $app.Exe -Leaf) -File -ErrorAction SilentlyContinue |
-                Sort-Object { $_.FullName.Length } | Select-Object -First 1
-            if ($found) { $exe = $found.FullName }
-        }
-    }
+    $exe = Find-AppExe $app $baseDir
     if (-not $exe) { Write-Warning "  Keine Programmdatei '$($app.Exe)' gefunden, keine Verknüpfung."; return }
     if (-not (Test-Path $StartMenu)) { New-Item -ItemType Directory -Path $StartMenu | Out-Null }
     $lnk = Join-Path $StartMenu "$($app.Name).lnk"
@@ -954,7 +977,7 @@ function Set-Shortcut($app, [string]$baseDir) {
 # Startmenü-Eintrag für das Skript selbst: Programme\Portable Apps\Setup-Apps Script
 function Set-ScriptShortcut {
     if (-not (Test-ShortcutAllowed $script:Elevated $NoShortcut)) { return }
-    $cmd = Join-Path $ScriptDir 'Setup-Apps.cmd'
+    $cmd = Join-Path (Get-SelfInstallDir $ScriptDir) 'Setup-Apps.cmd'
     if (-not (Test-Path $cmd)) { return }
     $lnk = Join-Path $StartMenu 'Setup-Apps Script.lnk'
     if ($DryRun) { Write-Host "[DryRun] würde Startmenü-Eintrag anlegen: $lnk"; return }
@@ -963,7 +986,7 @@ function Set-ScriptShortcut {
     $sc = $shell.CreateShortcut($lnk)
     $changed = ($sc.TargetPath -ne $cmd)
     $sc.TargetPath = $cmd
-    $sc.WorkingDirectory = $ScriptDir
+    $sc.WorkingDirectory = Split-Path $cmd
     $sc.Description = 'setup-apps: Portable Apps installieren und aktualisieren'
     $icon = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (Test-Path $icon) { $sc.IconLocation = "$icon,0" }
@@ -1025,6 +1048,117 @@ function Invoke-Prune($apps, $state) {
         if (-not $DryRun) { $s.History = $hist }
     }
     if (-not $DryRun) { Save-State $state }
+}
+
+# --- Optimierung: Programme da? Junction/Verknüpfung auf aktuelle Version? --
+function Test-SamePath([string]$a, [string]$b) {
+    if (-not $a -or -not $b) { return $false }
+    return ($a.TrimEnd('\') -ieq $b.TrimEnd('\'))
+}
+
+function Find-AppExe($app, [string]$baseDir) {
+    if (-not $app.Exe -or -not (Test-Path $baseDir)) { return $null }
+    $direct = Join-Path $baseDir $app.Exe
+    if (Test-Path $direct) { return $direct }
+    $found = Get-ChildItem $baseDir -Recurse -Filter (Split-Path $app.Exe -Leaf) -File -ErrorAction SilentlyContinue |
+        Sort-Object { $_.FullName.Length } | Select-Object -First 1
+    if ($found) { return $found.FullName }
+    return $null
+}
+
+function Get-InstalledFolder($app, $state) {
+    $s = $state[$app.Name]
+    if ($s -and $s.Folder -and (Test-Path (Join-Path $AppDir $s.Folder))) { return $s.Folder }
+    $pattern = '^' + [regex]::Escape($app.Name) + '[-_](\d.*)$'
+    $best = $null; $bestFolder = $null
+    foreach ($d in (Get-ChildItem $AppDir -Directory -ErrorAction SilentlyContinue)) {
+        if ($d.Name.EndsWith('.tmp') -or $d.Name -notmatch $pattern) { continue }
+        $v = $Matches[1]
+        if (-not $best -or (Compare-Version $v $best) -gt 0) { $best = $v; $bestFolder = $d.Name }
+    }
+    return $bestFolder
+}
+
+function Get-ShortcutTarget([string]$lnk) {
+    if (-not (Test-Path $lnk)) { return $null }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        return $shell.CreateShortcut($lnk).TargetPath
+    } catch { return $null }
+}
+
+# Funde als Liste; Type Missing ist nicht reparierbar, Rest schon.
+function Get-OptimizationIssues($apps, $state) {
+    $issues = @()
+    foreach ($app in $apps) {
+        if (Test-SelfApp $app) { continue }
+        $folder = Get-InstalledFolder $app $state
+        if (-not $folder) { continue }
+        $dest = Join-Path $AppDir $folder
+        $exe = Find-AppExe $app $dest
+        if (-not $exe) {
+            $issues += [pscustomobject]@{ Type = 'Missing'; App = $app; Text = "$($app.Name): Programmdatei '$($app.Exe)' fehlt in $folder (Installation nötig)" }
+            continue
+        }
+        $link = Join-Path $AppDir $app.Name
+        $linkOk = $false
+        if (Test-Path $link) {
+            $item = Get-Item $link -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Target) {
+                $linkOk = Test-SamePath ([string]@($item.Target)[0]) $dest
+            }
+        }
+        if (-not $linkOk) {
+            $issues += [pscustomobject]@{ Type = 'Junction'; App = $app; Folder = $folder; Text = "$($app.Name): Junction zeigt nicht auf $folder" }
+        }
+        if (Test-ShortcutAllowed $script:Elevated $NoShortcut) {
+            $rel = $exe.Substring($dest.Length).TrimStart('\')
+            $expected = Join-Path $link $rel
+            $lnk = Join-Path $StartMenu "$($app.Name).lnk"
+            $target = Get-ShortcutTarget $lnk
+            if (-not (Test-SamePath $target $expected)) {
+                $shown = if ($target) { $target } else { 'fehlt' }
+                $issues += [pscustomobject]@{ Type = 'Shortcut'; App = $app; Folder = $folder; Text = "$($app.Name): Verknüpfung zeigt auf $shown statt $expected" }
+            }
+        }
+    }
+    if (Test-ShortcutAllowed $script:Elevated $NoShortcut) {
+        $flatCmd = Join-Path (Get-SelfInstallDir $ScriptDir) 'Setup-Apps.cmd'
+        if (Test-Path $flatCmd) {
+            $target = Get-ShortcutTarget (Join-Path $StartMenu 'Setup-Apps Script.lnk')
+            if (-not (Test-SamePath $target $flatCmd)) {
+                $issues += [pscustomobject]@{ Type = 'ScriptShortcut'; App = $null; Text = "Setup-Apps Script: Verknüpfung zeigt nicht auf $flatCmd" }
+            }
+        }
+    }
+    return $issues
+}
+
+function Invoke-Optimization($apps, $state, [bool]$ask) {
+    $issues = @(Get-OptimizationIssues $apps $state)
+    if ($issues.Count -eq 0) { return $false }
+    Write-Host ''
+    foreach ($i in $issues) { Show-SafeColorText "  ! $($i.Text)" -Color Action }
+    $fixable = @($issues | Where-Object { $_.Type -ne 'Missing' })
+    if ($fixable.Count -eq 0) { return $true }
+    if ($DryRun) {
+        Show-SafeColorText '[DryRun] Optimierung würde Junctions/Verknüpfungen auf die aktuelle Version setzen.' -Color Muted
+        return $true
+    }
+    if ($ask) {
+        if ((Read-Host 'Optimierungspotenzial erkannt - laufen lassen? (j/n)').Trim().ToLower() -ne 'j') { return $true }
+    } else {
+        Show-SafeColorText 'Optimierungspotenzial erkannt - repariere Junctions/Verknüpfungen ...' -Color Action
+    }
+    foreach ($i in $fixable) {
+        switch ($i.Type) {
+            'Junction' { [void](Set-Junction (Join-Path $AppDir $i.App.Name) (Join-Path $AppDir $i.Folder)) }
+            'Shortcut' { Set-Shortcut $i.App (Join-Path $AppDir $i.App.Name) }
+            'ScriptShortcut' { Set-ScriptShortcut }
+        }
+    }
+    Show-SafeColorText 'Optimierung fertig.' -Color Ok
+    return $true
 }
 
 # --- Status ------------------------------------------------------------------
@@ -1299,6 +1433,9 @@ function Write-MenuHeader([string]$breadcrumb) {
     Write-Host ''
     [void](Receive-SelfUpdateJob)
     Write-StatusTable $script:MenuRows $null
+    if ($script:SelfError) {
+        Show-SafeColorText "  Selbst-Update fehlgeschlagen: $script:SelfError (Log: setup-apps-Cache\self-update.log)" -Color Error
+    }
     if ($script:SelfStaged) {
         Show-SafeColorText "  setup-apps $($script:SelfStaged.Version) bereit: [6] Wartung > [2] anwenden + neu starten" -Color Action
     } elseif ($script:SelfJob) {
@@ -1315,6 +1452,7 @@ function Invoke-MenuInstall($sel) {
     if (@($sel).Count -eq 0) { return }
     [void](Invoke-Install @($sel) $script:MenuState)
     if (-not $script:DryRun) { Update-MenuRows }
+    [void](Invoke-Optimization $script:MenuApps $script:MenuState $true)
     Wait-Enter
 }
 
@@ -1512,6 +1650,7 @@ function Show-MaintenanceMenu {
             (New-MenuItem '1' 'Alte Versionen aufräumen' " (behalten: $Keep)")
             $self
             (New-MenuItem '3' 'Ordner öffnen' " $AppDir")
+            (New-MenuItem '4' 'Optimierung prüfen' ' (Junction/Verknüpfungen)')
             (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
         )
         switch ($choice) {
@@ -1526,6 +1665,7 @@ function Show-MaintenanceMenu {
                 } else { Start-SelfUpdateJob; Wait-Enter }
             }
             '3' { Start-Process explorer.exe -ArgumentList "`"$AppDir`"" }
+            '4' { if (-not (Invoke-Optimization $script:MenuApps $script:MenuState $true)) { Show-SafeColorText 'Alles optimal: Programme da, Junctions und Verknüpfungen aktuell.' -Color Ok }; Wait-Enter }
             { $_ -in 'z', 'q', '' } { return }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
@@ -1537,8 +1677,17 @@ function Show-Menu($apps, $state) {
     $script:MenuState = $state
     $script:MenuExit = $false
     Update-MenuRows
+    if (Invoke-Optimization $script:MenuApps $script:MenuState $true) { Wait-Enter }
     while (-not $script:MenuExit) {
         Write-MenuHeader ''
+        if ($script:SelfStaged -and $script:SelfPrompted -ne $script:SelfStaged.Version) {
+            $script:SelfPrompted = $script:SelfStaged.Version
+            if ((Read-Host "setup-apps $($script:SelfStaged.Version) bereit - anwenden + neu starten? (j/n)").Trim().ToLower() -eq 'j') {
+                Start-SelfApply $script:SelfStaged.Staging $true
+                Show-SafeColorText 'Neustart läuft ...' -Color Nav
+                return
+            }
+        }
         $nUpd = @($script:MenuRows | Where-Object { $_.Status -in 'fehlt', 'Update' }).Count
         $upd = if ($nUpd -gt 0) { New-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Action' 'Text' 'Action' }
                else { New-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Muted' 'Muted' 'Muted' }
@@ -1609,6 +1758,12 @@ $rows = @(Get-StatusRows $apps $state)
 Write-StatusTable $rows $null
 Write-Host ''
 if ($List) { return }
+if ($Check) {
+    if (-not (Invoke-Optimization $apps $state (-not $script:Elevated))) {
+        Show-SafeColorText 'Alles optimal: Programme da, Junctions und Verknüpfungen aktuell.' -Color Ok
+    }
+    return
+}
 # -AddList allein nimmt nur die Liste auf und zeigt den Status, installiert nichts
 if ($AddList -and -not ($Update -or $All -or $Install)) { return }
 
@@ -1625,3 +1780,4 @@ if ($Install) {
 }
 
 if (-not (Invoke-Install $selected $state)) { exit 2 }
+[void](Invoke-Optimization $apps $state $false)
