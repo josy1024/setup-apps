@@ -37,6 +37,12 @@ If `Set-ColorText` from the RelaxedIT module is loaded, output goes through
 it, otherwise a built-in fallback is used. `NO_COLOR=1` or redirected output
 gives plain text.
 
+The cursor menu and color code lives in the `RelaxedIT.ConsoleMenu` module
+(josy1024/RelaxedIT, `src/RelaxedIT.ConsoleMenu`) and is embedded into
+`Setup-Apps.ps1` between BEGIN/END markers, so the script stays one
+dependency-free file. Do not edit that region by hand; change the module,
+then run `tools/Sync-ConsoleMenu.ps1` (`-Check` verifies sync).
+
 ## Quick start
 
 Easy installation line, see above. Alternatives: `git clone

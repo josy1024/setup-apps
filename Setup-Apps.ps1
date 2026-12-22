@@ -96,6 +96,8 @@ $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/ap
 $script:Version = '1.5.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $Help)
 
+# === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
+# embedded-sha256: cc1f5bbd35d242b9c3c028a2d8f9f13e221f9a80053394b34f87405fdba081e1
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
 # Cyan=Navigation/Hotkeys, Yellow=Aktion/Warnung, Green=ok/aktuell,
 # Red=Fehler, Gray=sekundaer (nicht zu dunkel, RDP/Tageslicht), White=Text.
@@ -175,6 +177,91 @@ function Read-MenuChoice {
     return (Read-Host).Trim().ToLower()
 }
 
+
+# --- Cursor-Menü: Pfeile hoch/runter, graue Auswahlzeile ---------------------
+$script:MenuSelection = @{}
+
+function Move-MenuSelection([int]$index, [int]$count, [int]$delta) {
+    if ($count -le 0) { return 0 }
+    return (($index + $delta) % $count + $count) % $count
+}
+
+function New-MenuItem([string]$key, [string]$label, [string]$suffix = '', [string]$keyColor = 'Nav', [string]$labelColor = 'Text', [string]$suffixColor = 'Muted') {
+    return @{ Key = $key; Label = $label; Suffix = $suffix; KeyColor = $keyColor; LabelColor = $labelColor; SuffixColor = $suffixColor }
+}
+
+function Write-CursorMenuItems($items, [int]$selected) {
+    $width = 78
+    try { $width = [Math]::Min(78, [Console]::WindowWidth - 1) } catch { }
+    if ($width -lt 20) { $width = 20 }
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $item = $items[$i]
+        $marker = if ($i -eq $selected) { '> ' } else { '  ' }
+        $plain = "$marker[$($item.Key)] $($item.Label)$($item.Suffix)"
+        $pad = ' ' * [Math]::Max(0, $width - $plain.Length)
+        if ($i -eq $selected -and -not $script:NoColor) {
+            Write-Host $marker -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
+            Write-Host "[$($item.Key)] " -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
+            Write-Host "$($item.Label)$($item.Suffix)$pad" -ForegroundColor White -BackgroundColor DarkGray
+        } else {
+            Show-SafeColorText -Segments @(
+                @{ Text = "$marker[$($item.Key)] "; Color = $item.KeyColor }
+                @{ Text = $item.Label; Color = $item.LabelColor }
+                @{ Text = "$($item.Suffix)$pad"; Color = $item.SuffixColor }
+            )
+        }
+    }
+    Show-SafeColorText '  Pfeile hoch/runter, Enter = wählen, Esc = zurück, Hotkeys gehen direkt' -Color Muted
+}
+
+# Gibt den gewählten Key zurück. Fallback auf Texteingabe, wenn keine
+# interaktive Konsole da ist (umgeleitet, NO_COLOR, ReadKey geht nicht).
+function Invoke-CursorMenu([string]$name, $items) {
+    $items = @($items)
+    if ($script:NoColor -or [Console]::IsInputRedirected) {
+        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
+        Write-Host ''
+        return (Read-MenuChoice)
+    }
+    $selected = 0
+    if ($script:MenuSelection.ContainsKey($name)) {
+        $selected = [Math]::Min([int]$script:MenuSelection[$name], $items.Count - 1)
+    }
+    $startRow = $null
+    try { $startRow = [Console]::CursorTop } catch { }
+    try {
+        try { [Console]::CursorVisible = $false } catch { }
+        while ($true) {
+            if ($null -ne $startRow) {
+                try { [Console]::SetCursorPosition(0, $startRow) } catch { $startRow = $null }
+            }
+            Write-CursorMenuItems $items $selected
+            $key = [Console]::ReadKey($true)
+            switch ($key.Key) {
+                'UpArrow'   { $selected = Move-MenuSelection $selected $items.Count -1 }
+                'DownArrow' { $selected = Move-MenuSelection $selected $items.Count 1 }
+                'Enter'     { $script:MenuSelection[$name] = $selected; return $items[$selected].Key }
+                'Escape'    { $script:MenuSelection[$name] = $selected; return 'z' }
+                default {
+                    $ch = ([string]$key.KeyChar).ToLower()
+                    if ($ch -eq 'k') { $selected = Move-MenuSelection $selected $items.Count -1 }
+                    elseif ($ch -eq 'j') { $selected = Move-MenuSelection $selected $items.Count 1 }
+                    elseif ($ch -match '^[a-z0-9]$') {
+                        $script:MenuSelection[$name] = $selected
+                        return $ch
+                    }
+                }
+            }
+        }
+    } catch {
+        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
+        Write-Host ''
+        return (Read-MenuChoice)
+    } finally {
+        try { [Console]::CursorVisible = $true } catch { }
+    }
+}
+# === END embedded RelaxedIT.ConsoleMenu ===
 function Show-Help {
     $lines = @(
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = '                          # Menue'; Color = 'Muted' })
@@ -1541,87 +1628,23 @@ function Invoke-MenuConfigure {
     $script:MenuExit = $true
 }
 
-# --- Cursor-Menü: Pfeile hoch/runter, graue Auswahlzeile ---------------------
-$script:MenuSelection = @{}
-
-function Move-MenuSelection([int]$index, [int]$count, [int]$delta) {
-    if ($count -le 0) { return 0 }
-    return (($index + $delta) % $count + $count) % $count
-}
-
-function New-MenuItem([string]$key, [string]$label, [string]$suffix = '', [string]$keyColor = 'Nav', [string]$labelColor = 'Text', [string]$suffixColor = 'Muted') {
-    return @{ Key = $key; Label = $label; Suffix = $suffix; KeyColor = $keyColor; LabelColor = $labelColor; SuffixColor = $suffixColor }
-}
-
-function Write-CursorMenuItems($items, [int]$selected) {
-    $width = 78
-    try { $width = [Math]::Min(78, [Console]::WindowWidth - 1) } catch { }
-    if ($width -lt 20) { $width = 20 }
-    for ($i = 0; $i -lt $items.Count; $i++) {
-        $item = $items[$i]
-        $marker = if ($i -eq $selected) { '> ' } else { '  ' }
-        $plain = "$marker[$($item.Key)] $($item.Label)$($item.Suffix)"
-        $pad = ' ' * [Math]::Max(0, $width - $plain.Length)
-        if ($i -eq $selected -and -not $script:NoColor) {
-            Write-Host $marker -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
-            Write-Host "[$($item.Key)] " -ForegroundColor Cyan -BackgroundColor DarkGray -NoNewline
-            Write-Host "$($item.Label)$($item.Suffix)$pad" -ForegroundColor White -BackgroundColor DarkGray
-        } else {
-            Show-SafeColorText -Segments @(
-                @{ Text = "$marker[$($item.Key)] "; Color = $item.KeyColor }
-                @{ Text = $item.Label; Color = $item.LabelColor }
-                @{ Text = "$($item.Suffix)$pad"; Color = $item.SuffixColor }
-            )
-        }
-    }
-    Show-SafeColorText '  Pfeile hoch/runter, Enter = wählen, Esc = zurück, Hotkeys gehen direkt' -Color Muted
-}
-
-# Gibt den gewählten Key zurück. Fallback auf Texteingabe, wenn keine
-# interaktive Konsole da ist (umgeleitet, NO_COLOR, ReadKey geht nicht).
-function Invoke-CursorMenu([string]$name, $items) {
-    $items = @($items)
-    if ($script:NoColor -or [Console]::IsInputRedirected) {
-        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
-        Write-Host ''
-        return (Read-MenuChoice)
-    }
-    $selected = 0
-    if ($script:MenuSelection.ContainsKey($name)) {
-        $selected = [Math]::Min([int]$script:MenuSelection[$name], $items.Count - 1)
-    }
-    $startRow = $null
-    try { $startRow = [Console]::CursorTop } catch { }
-    try {
-        try { [Console]::CursorVisible = $false } catch { }
-        while ($true) {
-            if ($null -ne $startRow) {
-                try { [Console]::SetCursorPosition(0, $startRow) } catch { $startRow = $null }
-            }
-            Write-CursorMenuItems $items $selected
-            $key = [Console]::ReadKey($true)
-            switch ($key.Key) {
-                'UpArrow'   { $selected = Move-MenuSelection $selected $items.Count -1 }
-                'DownArrow' { $selected = Move-MenuSelection $selected $items.Count 1 }
-                'Enter'     { $script:MenuSelection[$name] = $selected; return $items[$selected].Key }
-                'Escape'    { $script:MenuSelection[$name] = $selected; return 'z' }
-                default {
-                    $ch = ([string]$key.KeyChar).ToLower()
-                    if ($ch -eq 'k') { $selected = Move-MenuSelection $selected $items.Count -1 }
-                    elseif ($ch -eq 'j') { $selected = Move-MenuSelection $selected $items.Count 1 }
-                    elseif ($ch -match '^[a-z0-9]$') {
-                        $script:MenuSelection[$name] = $selected
-                        return $ch
-                    }
+    while (-not $script:MenuExit) {
+        Write-MenuHeader 'Apps installieren'
+        $choice = Invoke-CursorMenu 'Apps' @(
+            (New-MenuItem '1' 'Apps auswählen und installieren')
+            (New-MenuItem '2' 'Alle installieren / neu verknüpfen')
+            (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
+        )
+        switch ($choice) {
+            '1' { Invoke-MenuInstall @(Select-Apps $script:MenuRows) }
+            '2' {
+                if ((Read-Host 'Wirklich alle installieren? (j/n)').Trim().ToLower() -eq 'j') {
+                    Invoke-MenuInstall $script:MenuRows
                 }
             }
+            { $_ -in 'z', 'q', '' } { return }
+            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
-    } catch {
-        foreach ($item in $items) { Write-MenuItem $item.Key $item.Label $item.Suffix $item.KeyColor $item.LabelColor $item.SuffixColor }
-        Write-Host ''
-        return (Read-MenuChoice)
-    } finally {
-        try { [Console]::CursorVisible = $true } catch { }
     }
 }
 
