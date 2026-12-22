@@ -93,7 +93,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.4.0'
+$script:Version = '1.5.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $Help)
 
 # --- RelaxedNight / Cyberpunk: semantische Farben, a11y ---------------------
@@ -377,6 +377,59 @@ function Get-GitHubHeaders {
     if ($env:GITHUB_TOKEN) { $h['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
     return $h
 }
+# GitHub-API mit Cache: ETag (304 kostet kein Rate-Limit), 15 min frisch,
+# bei Fehler/Rate-Limit gilt die letzte gute Kopie statt Abbruch.
+function Get-ApiCacheName([string]$uri) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($uri)) } finally { $sha.Dispose() }
+    return (([BitConverter]::ToString($bytes) -replace '-', '').ToLower() + '.json')
+}
+
+function Test-CacheFresh([string]$fetched, [datetime]$now, [int]$ttlMinutes = 15) {
+    $t = [datetime]::MinValue
+    if (-not [datetime]::TryParse($fetched, [ref]$t)) { return $false }
+    return (($now - $t).TotalMinutes -lt $ttlMinutes)
+}
+
+function Invoke-GitHubApi([string]$uri) {
+    $dir = Join-Path $CacheDir 'api'
+    $file = Join-Path $dir (Get-ApiCacheName $uri)
+    $cached = $null
+    if (Test-Path $file) {
+        try { $cached = Get-Content $file -Raw | ConvertFrom-Json } catch { $cached = $null }
+    }
+    if ($cached -and (Test-CacheFresh $cached.Fetched (Get-Date))) {
+        return ($cached.Body | ConvertFrom-Json)
+    }
+    $headers = Get-GitHubHeaders
+    if ($cached -and $cached.ETag) { $headers['If-None-Match'] = $cached.ETag }
+    try {
+        $resp = Invoke-WebRequest -Uri $uri -Headers $headers -UseBasicParsing
+        $etag = $null
+        if ($resp.Headers -and $resp.Headers['ETag']) { $etag = @($resp.Headers['ETag'])[0] }
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $entry = [pscustomobject]@{ Uri = $uri; ETag = $etag; Fetched = (Get-Date).ToString('s'); Body = $resp.Content }
+        $tmp = "$file.tmp"
+        $entry | ConvertTo-Json -Depth 3 | Set-Content -Path $tmp -Encoding UTF8
+        Move-Item $tmp $file -Force
+        return ($resp.Content | ConvertFrom-Json)
+    } catch {
+        $status = $null
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        if ($status -eq 304 -and $cached) {
+            $cached.Fetched = (Get-Date).ToString('s')
+            try { $cached | ConvertTo-Json -Depth 3 | Set-Content -Path $file -Encoding UTF8 } catch { }
+            return ($cached.Body | ConvertFrom-Json)
+        }
+        if ($cached) {
+            Show-SafeColorText "GitHub-API nicht erreichbar ($($_.Exception.Message)), nutze Cache von $($cached.Fetched)." -Color Warn
+            return ($cached.Body | ConvertFrom-Json)
+        }
+        if ($status -eq 403) { throw 'GitHub-Rate-Limit erreicht (60/Stunde ohne Token). GITHUB_TOKEN setzen oder später erneut versuchen.' }
+        throw
+    }
+}
+
 
 function Add-CsvApps($apps, $rows, [string]$sourceLabel) {
     $n = 0
@@ -727,7 +780,7 @@ function Invoke-SelfUpdate {
     }
     Show-SafeColorText 'Suche neuestes setup-apps-Paket ...' -Color Muted
     try {
-        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/josy1024/setup-apps/releases/latest' -Headers (Get-GitHubHeaders)
+        $rel = Invoke-GitHubApi 'https://api.github.com/repos/josy1024/setup-apps/releases/latest'
         $asset = Select-PackageAsset $rel.assets
         if (-not $asset) { throw 'Kein setup-apps-*.zip im neuesten Release.' }
         $version = $rel.tag_name -replace '^v', ''
@@ -783,7 +836,7 @@ function Get-Latest($app) {
     switch ($app.Type) {
         'github' {
             $uri = "https://api.github.com/repos/$($app.Source)/releases?per_page=30"
-            $rels = Invoke-RestMethod -Uri $uri -Headers (Get-GitHubHeaders)
+            $rels = Invoke-GitHubApi $uri
             $rels = $rels | Where-Object { -not $_.draft }
             if ($app.Channel -ne 'pre') { $rels = $rels | Where-Object { -not $_.prerelease } }
             if ($app.TagFilter) { $rels = $rels | Where-Object { $_.tag_name -match $app.TagFilter } }
@@ -1308,8 +1361,8 @@ function Add-SoftwareInteractive([string]$link) {
     if (-not $repo) { Show-SafeColorText "Kein GitHub-Link erkannt: $link" -Color Error; return $null }
     Show-SafeColorText "Prüfe $repo ..." -Color Muted
     try {
-        $info = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo" -Headers (Get-GitHubHeaders)
-        $rels = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=30" -Headers (Get-GitHubHeaders) |
+        $info = Invoke-GitHubApi "https://api.github.com/repos/$repo"
+        $rels = @(Invoke-GitHubApi "https://api.github.com/repos/$repo/releases?per_page=30" |
             Where-Object { -not $_.draft })
     } catch {
         Show-SafeColorText "GitHub nicht erreichbar oder Repo unbekannt: $repo ($($_.Exception.Message))" -Color Error

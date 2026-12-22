@@ -215,6 +215,13 @@ Installers (`setup.exe`, `.msi`) are not run on purpose: setup-apps stays portab
 The GitHub API allows 60 requests per hour without login. For many apps set a token:
 `$env:GITHUB_TOKEN = '<token>'` (no scopes needed for public repos).
 
+GitHub API answers are cached in `setup-apps-Cache\api` with ETag
+revalidation (a 304 costs no rate limit), 15 minutes fresh, and the last
+good copy is used when the API is unreachable or rate-limited. Set
+`GITHUB_TOKEN` to raise the limit from 60 to 5000 requests/hour. Downloads
+are SHA256-checked against the release asset digest whenever GitHub
+provides one.
+
 ## Architecture
 
 ![setup-apps architecture](docs/architecture.svg)

@@ -6,7 +6,7 @@ BeforeAll {
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -246,5 +246,20 @@ Describe 'Test-SamePath' {
         Test-SamePath 'C:\Setup\app\FreeCAD\' 'c:\setup\app\freecad' | Should -BeTrue
         Test-SamePath 'C:\Setup\app\FreeCAD-1.0' 'C:\Setup\app\FreeCAD' | Should -BeFalse
         Test-SamePath $null 'C:\x' | Should -BeFalse
+    }
+}
+
+Describe 'GitHub-API-Cache' {
+    It 'Cache-Name ist stabil und dateisicher' {
+        $a = Get-ApiCacheName 'https://api.github.com/repos/a/b/releases?per_page=30'
+        $a | Should -Be (Get-ApiCacheName 'https://api.github.com/repos/a/b/releases?per_page=30')
+        $a | Should -Match '^[0-9a-f]{64}\.json$'
+        $a | Should -Not -Be (Get-ApiCacheName 'https://api.github.com/repos/a/c/releases?per_page=30')
+    }
+    It 'frisch nur innerhalb der TTL' {
+        $now = [datetime]'2026-12-22T12:00:00'
+        Test-CacheFresh '2026-12-22T11:50:00' $now | Should -BeTrue
+        Test-CacheFresh '2026-12-22T11:40:00' $now | Should -BeFalse
+        Test-CacheFresh 'kaputt' $now | Should -BeFalse
     }
 }
