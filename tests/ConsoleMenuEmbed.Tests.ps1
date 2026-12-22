@@ -11,7 +11,7 @@ Describe 'Embedded RelaxedIT.ConsoleMenu' {
     }
     It 'embedded-sha256 matches region body' {
         $pattern = '(?s)' + [regex]::Escape($script:Begin) + "`n# embedded-sha256: ([0-9a-f]{64})`n(.*?)`n" + [regex]::Escape($script:End)
-        $script:Text | Should -Match $pattern
+        ($script:Text -match $pattern) | Should -BeTrue
         $declared = $Matches[1]
         $body = $Matches[2]
         $actual = [BitConverter]::ToString(
