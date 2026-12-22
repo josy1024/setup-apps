@@ -1628,26 +1628,6 @@ function Invoke-MenuConfigure {
     $script:MenuExit = $true
 }
 
-    while (-not $script:MenuExit) {
-        Write-MenuHeader 'Apps installieren'
-        $choice = Invoke-CursorMenu 'Apps' @(
-            (New-MenuItem '1' 'Apps auswählen und installieren')
-            (New-MenuItem '2' 'Alle installieren / neu verknüpfen')
-            (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
-        )
-        switch ($choice) {
-            '1' { Invoke-MenuInstall @(Select-Apps $script:MenuRows) }
-            '2' {
-                if ((Read-Host 'Wirklich alle installieren? (j/n)').Trim().ToLower() -eq 'j') {
-                    Invoke-MenuInstall $script:MenuRows
-                }
-            }
-            { $_ -in 'z', 'q', '' } { return }
-            default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
-        }
-    }
-}
-
 function Show-AppsMenu {
     while (-not $script:MenuExit) {
         Write-MenuHeader 'Apps installieren'
