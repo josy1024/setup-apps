@@ -215,6 +215,16 @@ Installers (`setup.exe`, `.msi`) are not run on purpose: setup-apps stays portab
 The GitHub API allows 60 requests per hour without login. For many apps set a token:
 `$env:GITHUB_TOKEN = '<token>'` (no scopes needed for public repos).
 
+## Architecture
+
+![setup-apps architecture](docs/architecture.svg)
+
+One PowerShell script, layered inside: entry points (cursor menu, CLI,
+elevated task) over presentation (semantic colors), app lists with a robust
+last-good cache, and a core of status check, install engine, optimization
+check and staged self-update. Program, settings, cache and apps live in
+separate folders and are never mixed.
+
 ## Tests
 
 ```powershell
