@@ -33,15 +33,15 @@ That downloads the package ZIP from the latest release, installs to
 The menu and messages are in German. Colors follow a semantic scheme
 (cyan navigation/hotkeys, yellow action needed, green current, red errors,
 gray secondary); color only amplifies, the text always carries the meaning.
-If `Set-ColorText` from the RelaxedIT module is loaded, output goes through
-it, otherwise a built-in fallback is used. `NO_COLOR=1` or redirected output
-gives plain text.
+`NO_COLOR=1` or redirected output gives plain text.
 
 The cursor menu and color code lives in the `RelaxedIT.ConsoleMenu` module
 (josy1024/RelaxedIT, `src/RelaxedIT.ConsoleMenu`) and is embedded into
 `Setup-Apps.ps1` between BEGIN/END markers, so the script stays one
 dependency-free file. Do not edit that region by hand; change the module,
-then run `tools/Sync-ConsoleMenu.ps1` (`-Check` verifies sync).
+then run `tools/Sync-ConsoleMenu.ps1`. CI runs it with `-Check` and turns red when
+the copy no longer matches the module. Nothing is loaded at runtime: setup-apps
+neither needs nor uses an installed RelaxedIT module.
 
 ## Quick start
 
@@ -50,27 +50,27 @@ https://github.com/josy1024/setup-apps.git` into `C:\Setup\app`, or download
 `setup-apps-<version>.zip` from the [latest release](https://github.com/josy1024/setup-apps/releases/latest)
 and unpack it to `C:\Setup\app\setup-apps`. Then start `Setup-Apps.cmd`.
 
-On the **first start** the menu asks two things and saves them to `setup-apps.config.json` next to the script (not committed):
+On the **first start** the menu asks two things and saves them to `%APPDATA%\setup-apps\setup-apps.config.json`:
 
 1. **Online app list:** `owner/repo`, a github.com link, a direct URL to a CSV, or `lokal`.
    Enter keeps the default `josy1024/setup-apps` (this repo's `apps.csv`).
 2. **Target folder for the apps:** default is the parent of the repo folder (e.g. `C:\Setup\app`).
 
-Change it later with menu `[e]` or `-Configure`.
+Change it later with menu `[3] > [4]` or `-Configure`.
 
 ## Folder layout
 
 ```
 C:\Setup\app\
-├─ setup-apps\                 this repo (script, apps.csv, README)
-│  └─ setup-apps.config.json   your settings (git-ignored)
-├─ apps.local.csv              optional: your own extra apps, override by name
-├─ apps.state.json             what setup-apps installed (versions, history)
-├─ _downloads\                 downloaded archives (cache)
-├─ _lists\                     last-good cache of your custom web lists
+├─ setup-apps\                 the program (script, apps.csv, README)
+├─ setup-apps-Cache\           list and API cache, downloads, staging, logs
 ├─ FreeCAD-26.3\               one folder per version
 ├─ FreeCAD  ->  FreeCAD-26.3   junction to the current version
 └─ ...
+%APPDATA%\setup-apps\
+├─ setup-apps.config.json      your settings
+├─ apps.local.csv              optional: your own extra apps, override by name
+└─ apps.state.json             what setup-apps installed (versions, history)
 Start menu: Programs\Portable Apps\FreeCAD.lnk  (points through the junction)
             Programs\Portable Apps\Setup-Apps Script.lnk  (opens this script's menu)
 ```
@@ -107,9 +107,7 @@ Max 7 entries per level, status table always on top:
   [q] Beenden
 ```
 
-Submenus go back with `[z]` or Enter. The old hotkeys `a` (add software),
-`l` (custom web lists), `e` (setup) and `s` (self-update) still work in the
-main menu. The `Liste` column shows which list an app came from (`online`,
+Submenus go back with `[z]` or Esc. The `Liste` column shows which list an app came from (`online`,
 `custom`, `lokal`). Status per app: `fehlt` (missing), `Update`, `aktuell`
 (current), `neuer` (installed is newer than the list's newest; left alone by
 updates).
@@ -170,15 +168,15 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Setup\app\setup-apps\Setup-Apps
 
 ## Where the app list comes from
 
-1. **Custom web lists first:** lists added via menu `[l]` or `-AddList` are refreshed
-   before everything else on every run and cached robustly in `<AppDir>\_lists\`
+1. **Custom web lists first:** lists added via menu `[3] > [2]` or `-AddList` are refreshed
+   before everything else on every run and cached robustly in `setup-apps-Cache\lists`
    (atomic write, last good copy). If a fetch fails or returns nothing valid, the
    cached copy is used and shown as such; broken rows are skipped and a good cache
    is never overwritten by an empty one. A corrupt cache is discarded and rebuilt.
 2. **Online list:** `-ListUrl`/`-Repo`, else the config file, else this repo's `apps.csv`.
 3. **Fallback** if offline: `apps.csv` next to the script.
 4. **Merge order:** online list, then custom web lists, then
-   `<AppDir>\apps.local.csv` on top; same `Name` overrides.
+   `apps.local.csv` on top; same `Name` overrides.
 
 Lines whose `Name` starts with `#` are ignored.
 
