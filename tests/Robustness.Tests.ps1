@@ -64,11 +64,14 @@ Describe 'Unbeaufsichtigter Lauf' {
             Start-SelfApply $src $false
 
             $script:Call | Should -Match 'self-update\.log'
+            # Skripte in %TEMP% sind per Gruppenrichtlinie oft gesperrt
+            $script:Call | Should -Match ([regex]::Escape("-File `"$CacheDir\setup-apps-apply-"))
             # ohne auf diesen Testprozess zu warten
             $cmd = $script:Call -replace '-WaitPid \d+', '-WaitPid 999999'
             Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -ArgumentList $cmd -Wait
             (Get-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') -Raw).Trim() | Should -Be 'neu'
             Join-Path $CacheDir 'self-update.log' | Should -Exist
+            Get-ChildItem $CacheDir -Filter 'setup-apps-apply-*.ps1' | Should -BeNullOrEmpty
         }
     }
 

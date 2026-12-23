@@ -106,7 +106,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.6.2'
+$script:Version = '1.6.3'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -806,6 +806,7 @@ foreach ($name in 'Setup-Apps.ps1', 'Setup-Apps.cmd', 'install.ps1', 'apps.csv',
 Remove-Item $Source -Recurse -Force -ErrorAction SilentlyContinue
 Log 'Paket angewendet.'
 if ($Restart) { Start-Process (Join-Path $Target 'Setup-Apps.cmd') }
+Remove-Item $PSCommandPath -Force -ErrorAction SilentlyContinue
 '@
 }
 
@@ -839,10 +840,12 @@ function Stage-SelfUpdate($latest) {
 
 # Abgesetzten Updater starten; er wartet auf unser Prozessende.
 function Start-SelfApply([string]$staging, [bool]$restart) {
-    $updater = Join-Path $env:TEMP ("setup-apps-apply-" + [guid]::NewGuid().ToString('N') + '.ps1')
+    # Nicht nach %TEMP%: Gruppenrichtlinien sperren dort oft Skripte, der Updater käme nie zum Zug.
+    $logDir = if ($CacheDir) { $CacheDir } else { Join-Path $AppDir 'setup-apps-Cache' }
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    $updater = Join-Path $logDir ("setup-apps-apply-" + [guid]::NewGuid().ToString('N') + '.ps1')
     Set-Content -Path $updater -Value (Get-SelfUpdaterScript) -Encoding UTF8
     $target = Get-SelfInstallDir $ScriptDir
-    $logDir = if ($CacheDir) { $CacheDir } else { Join-Path $AppDir 'setup-apps-Cache' }
     $log = Join-Path $logDir 'self-update.log'
     Write-SelfLog "Wende Update an: $staging -> $target (Neustart: $restart)"
     $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$target`" -Log `"$log`""
