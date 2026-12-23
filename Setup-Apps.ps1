@@ -106,7 +106,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.6.6'
+$script:Version = '1.6.7'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -515,6 +515,40 @@ function Get-GitHubHeaders {
     if ($env:GITHUB_TOKEN) { $h['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
     return $h
 }
+# Gemeinsam genutzte Dateien (Cache, Installationsstand): Menü und täglicher Task
+# können gleichzeitig laufen. Jeder Lauf schreibt in eine eigene Temp-Datei und
+# tauscht sie dann ein, so ist die Datei nie halb und keiner nimmt dem anderen etwas weg.
+function Write-SharedFile([string]$path, [string]$text) {
+    $tmp = "$path.tmp-" + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding $true))
+        for ($i = 1; ; $i++) {
+            try {
+                if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) }
+                else { [IO.File]::Move($tmp, $path) }
+                return
+            } catch { if ($i -ge 100) { throw }; Start-Sleep -Milliseconds (Get-Random -Minimum 10 -Maximum 50) }
+        }
+    } finally { if ([IO.File]::Exists($tmp)) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue } }
+}
+
+# Lesen, ohne einen Schreiber zu blockieren. $null = Datei gibt es nicht.
+function Read-SharedFile([string]$path) {
+    $share = [IO.FileShare]'ReadWrite, Delete'
+    for ($i = 1; ; $i++) {
+        try {
+            $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+            $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)
+            try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } catch {
+            # beim Eintauschen fehlt die Datei für einen Moment, darum auch dann kurz nachfassen
+            if ($i -ge 5 -and -not [IO.File]::Exists($path)) { return $null }
+            if ($i -ge 100) { throw }
+            Start-Sleep -Milliseconds 10
+        }
+    }
+}
+
 # GitHub-API mit Cache: ETag (304 kostet kein Rate-Limit), 15 min frisch,
 # bei Fehler/Rate-Limit gilt die letzte gute Kopie statt Abbruch.
 function Get-ApiCacheName([string]$uri) {
@@ -538,7 +572,7 @@ function Invoke-GitHubApi([string]$uri) {
     $file = Join-Path $dir (Get-ApiCacheName $uri)
     $cached = $null
     if (Test-Path $file) {
-        try { $cached = Get-Content $file -Raw | ConvertFrom-Json } catch { $cached = $null }
+        try { $cached = Read-SharedFile $file | ConvertFrom-Json } catch { $cached = $null }
     }
     if ($cached -and (Test-CacheFresh $cached.Fetched (Get-Date))) {
         return ($cached.Body | ConvertFrom-Json)
@@ -549,18 +583,19 @@ function Invoke-GitHubApi([string]$uri) {
         $resp = Invoke-WebRequest -Uri $uri -Headers $headers -UseBasicParsing -TimeoutSec 30
         $etag = $null
         if ($resp.Headers -and $resp.Headers['ETag']) { $etag = @($resp.Headers['ETag'])[0] }
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $entry = [pscustomobject]@{ Uri = $uri; ETag = $etag; Fetched = (Get-Date).ToString('s'); Body = $resp.Content }
-        $tmp = "$file.tmp"
-        $entry | ConvertTo-Json -Depth 3 | Set-Content -Path $tmp -Encoding UTF8
-        Move-Item $tmp $file -Force
+        # die Antwort ist da: ein nicht schreibbarer Cache macht daraus keinen Fehler
+        try {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            Write-SharedFile $file ($entry | ConvertTo-Json -Depth 3)
+        } catch { }
         return ($resp.Content | ConvertFrom-Json)
     } catch {
         $status = $null
         try { $status = [int]$_.Exception.Response.StatusCode } catch { }
         if ($status -eq 304 -and $cached) {
             $cached.Fetched = (Get-Date).ToString('s')
-            try { $cached | ConvertTo-Json -Depth 3 | Set-Content -Path $file -Encoding UTF8 } catch { }
+            try { Write-SharedFile $file ($cached | ConvertTo-Json -Depth 3) } catch { }
             return ($cached.Body | ConvertFrom-Json)
         }
         if ($cached) {
@@ -620,18 +655,15 @@ function Save-ListCache([string]$url, [string]$text, [int]$count) {
     try {
         if (-not (Test-Path $ListCacheDir)) { New-Item -ItemType Directory -Path $ListCacheDir -Force | Out-Null }
         $base = Get-ListCacheBase $url
-        $tmp = "$base.tmp-$PID"
-        Set-Content -Path $tmp -Value $text -Encoding UTF8 -NoNewline
-        Move-Item -Path $tmp -Destination "$base.csv" -Force
-        [pscustomobject]@{ Url = $url; Fetched = (Get-Date).ToString('o'); Count = $count } |
-            ConvertTo-Json | Set-Content -Path "$base.json" -Encoding UTF8
+        Write-SharedFile "$base.csv" $text
+        Write-SharedFile "$base.json" ([pscustomobject]@{ Url = $url; Fetched = (Get-Date).ToString('o'); Count = $count } | ConvertTo-Json)
     } catch { Show-SafeColorText "  Cache nicht schreibbar ($url): $($_.Exception.Message)" -Color Action }
 }
 
 function Read-ListCache([string]$url) {
     $base = Get-ListCacheBase $url
     if (-not (Test-Path "$base.csv")) { return $null }
-    try { $rows = @(ConvertTo-AppRows (Get-Content "$base.csv" -Raw)) } catch { $rows = @() }
+    try { $rows = @(ConvertTo-AppRows (Read-SharedFile "$base.csv")) } catch { $rows = @() }
     if ($rows.Count -eq 0) {
         # kaputte Cache-Kopie verwerfen, nächste erfolgreiche Abfrage baut sie neu
         Remove-Item "$base.csv", "$base.json" -Force -ErrorAction SilentlyContinue
@@ -1040,8 +1072,8 @@ function Invoke-SelfUpdate {
 
 
 function Get-State {
-    if (Test-Path $StateFile) {
-        $text = Get-Content $StateFile -Raw
+    $text = Read-SharedFile $StateFile
+    if ($null -ne $text) {
         try { $obj = $text | ConvertFrom-Json }
         catch {
             # halb geschrieben (Reboot, Platte voll): weglegen statt bei jedem Lauf abbrechen.
@@ -1066,9 +1098,7 @@ function Save-State($state) {
     $state['schema'] = $script:SchemaVersion
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     # erst daneben schreiben, dann tauschen: ein Abbruch lässt die alte Datei heil
-    $tmp = "$StateFile.tmp"
-    $state | ConvertTo-Json -Depth 5 | Set-Content -Path $tmp -Encoding UTF8
-    Move-Item $tmp $StateFile -Force
+    Write-SharedFile $StateFile ($state | ConvertTo-Json -Depth 5)
 }
 
 # Version aus Tag: alles ab der ersten Ziffer (version_3.0.0-beta1 -> 3.0.0-beta1)
@@ -1198,12 +1228,12 @@ function Save-Download($latest) {
         }
     }
     Write-Host "  Lade $($latest.Url)"
-    $part = "$target.part"
+    $part = "$target.$([guid]::NewGuid().ToString('N').Substring(0, 8)).part"   # eigener Name je Lauf
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if ($curl) {
         # kein Gesamtlimit (große Pakete, langsame Leitung), aber Abbruch bei 60 s Stillstand
         & $curl.Source -L --fail --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 --progress-bar -o $part $latest.Url
-        if ($LASTEXITCODE -ne 0) { throw "Download fehlgeschlagen (curl $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { Remove-Item $part -Force -ErrorAction SilentlyContinue; throw "Download fehlgeschlagen (curl $LASTEXITCODE)." }
     } else {
         Invoke-WebRequest -Uri $latest.Url -OutFile $part -UseBasicParsing -TimeoutSec 1800
     }
@@ -1212,7 +1242,14 @@ function Save-Download($latest) {
         if ($hash -ne $latest.Sha256.ToUpper()) { Remove-Item $part -Force; throw "SHA256 stimmt nicht für $($latest.File)." }
         Write-Host '  SHA256 ok'
     }
-    Move-Item $part $target -Force
+    # Move ohne Überschreiben: war ein anderer Lauf schneller, bleibt seine gleiche Datei
+    # unberührt liegen, er entpackt sie vielleicht gerade.
+    try { [IO.File]::Move($part, $target) }
+    catch {
+        if (-not (Test-Path $target)) { throw }
+        if ((Get-FileHash $target -Algorithm SHA256).Hash -eq (Get-FileHash $part -Algorithm SHA256).Hash) { Remove-Item $part -Force }
+        else { Move-Item $part $target -Force }
+    }
     return $target
 }
 

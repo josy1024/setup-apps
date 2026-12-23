@@ -162,6 +162,40 @@ Describe 'Unbeaufsichtigter Lauf' {
         }
     }
 
+    Describe 'Mehrere Läufe gleichzeitig' {
+        It 'API-Cache und Installationsstand halten parallele Läufe aus' {
+            $worker = {
+                param($file, $dir)
+                $ErrorActionPreference = 'Stop'
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+                $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+                function Invoke-WebRequest { [pscustomobject]@{ Headers = @{ ETag = '"x"' }; Content = '{"tag_name":"v1.0.0"}' } }
+                function Test-CacheFresh { $false }
+                $CacheDir = $dir; $ConfigDir = $dir; $StateFile = Join-Path $dir 'apps.state.json'; $script:SchemaVersion = 1
+                Set-Content (Join-Path $dir "bereit-$PID") 'x'
+                while (@(Get-ChildItem $dir -Filter 'bereit-*').Count -lt 3) { Start-Sleep -Milliseconds 10 }
+                foreach ($i in 1..40) {
+                    try {
+                        if ((Invoke-GitHubApi 'https://api.github.com/x').tag_name -ne 'v1.0.0') { throw 'falsche Antwort' }
+                        Save-State @{ Demo = @{ Version = '1.0' } }
+                        if (-not (Get-State).ContainsKey('Demo')) { throw 'Installationsstand leer gelesen' }
+                    } catch { "$_" }
+                }
+            }
+            $jobs = 1..3 | ForEach-Object { Start-Job -ScriptBlock $worker -ArgumentList $script:ScriptFile, $CacheDir }
+            try {
+                $jobs | Wait-Job -Timeout 90 | Should -HaveCount 3
+                $jobs | Receive-Job | Should -BeNullOrEmpty
+            } finally { $jobs | Remove-Job -Force }
+            Get-ChildItem $CacheDir -Recurse -Filter '*.tmp-*' | Should -BeNullOrEmpty
+        }
+        It 'nicht schreibbarer Cache: die Antwort zählt trotzdem' {
+            function Invoke-WebRequest { [pscustomobject]@{ Headers = @{}; Content = '{"tag_name":"v2.0.0"}' } }
+            function Write-SharedFile { throw 'gesperrt' }
+            (Invoke-GitHubApi 'https://api.github.com/x').tag_name | Should -Be 'v2.0.0'
+        }
+    }
+
     Describe 'Fehler enden nicht als "Nichts zu tun"' {
         It 'nicht prüfbare App: Invoke-Install meldet Fehler und nennt sie' {
             $row = [pscustomobject]@{ Name = 'FreeCAD'; Status = 'FEHLER'; Neueste = 'Rate-Limit'; App = [pscustomobject]@{ Name = 'FreeCAD'; Source = 'x/y' }; Latest = $null }
