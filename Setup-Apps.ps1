@@ -106,7 +106,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.6.4'
+$script:Version = '1.6.5'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -787,10 +787,14 @@ function Get-SelfStagingDir([string]$version) {
     return (Join-Path $base "staging\setup-apps-$version")
 }
 
-# Updater-Skript als Text, damit es testbar ist und ohne laufendes Skript geht
+# Updater-Skript als Text, damit es testbar ist und ohne laufendes Skript geht.
+# Nur ASCII darin: powershell.exe liest die Datei ohne BOM sonst falsch.
+# Klappt etwas nicht, bleibt der alte Stand samt geladenem Paket, der Grund
+# steht im Log und in $Pending, der nächste Start zeigt ihn an.
 function Get-SelfUpdaterScript {
     return @'
-param([int]$WaitPid, [string]$Source, [string]$Target, [switch]$Restart, [string]$Log)
+param([int]$WaitPid, [string]$Source, [string]$Target, [switch]$Restart, [string]$Log, [string]$Pending)
+$ErrorActionPreference = 'Stop'
 function Log([string]$t) { if ($Log) { try { Add-Content -Path $Log -Value "$(Get-Date -Format s) $t" -Encoding UTF8 } catch { } } }
 Log "Updater startet, Ziel $Target"
 $deadline = (Get-Date).AddSeconds(120)
@@ -798,13 +802,51 @@ while ((Get-Date) -lt $deadline) {
     if (-not (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 250
 }
-New-Item -ItemType Directory -Path $Target -Force | Out-Null
-foreach ($name in 'Setup-Apps.ps1', 'Setup-Apps.cmd', 'install.ps1', 'apps.csv', 'README.md', 'LICENSE') {
-    $src = Join-Path $Source $name
-    if (Test-Path $src) { Copy-Item $src -Destination (Join-Path $Target $name) -Force }
+# Gesperrte Dateien (Virenscanner, Editor, Sync) werden oft gleich wieder frei
+function Copy-Retry([string]$from, [string]$to) {
+    for ($i = 1; ; $i++) {
+        try { Copy-Item $from -Destination $to -Force; return }
+        catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
+    }
 }
-Remove-Item $Source -Recurse -Force -ErrorAction SilentlyContinue
-Log 'Paket angewendet.'
+$backup = "$Source.alt"
+$touched = @()
+try {
+    $names = @('Setup-Apps.ps1', 'Setup-Apps.cmd', 'install.ps1', 'apps.csv', 'README.md', 'LICENSE' | Where-Object { Test-Path (Join-Path $Source $_) })
+    if ($names -notcontains 'Setup-Apps.ps1') { throw "Setup-Apps.ps1 fehlt im Paket $Source" }
+    New-Item -ItemType Directory -Path $Target -Force | Out-Null
+    $probe = Join-Path $Target ('schreibtest-' + [guid]::NewGuid().ToString('N'))
+    [IO.File]::WriteAllText($probe, 'x')
+    Remove-Item $probe -Force
+    if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
+    New-Item -ItemType Directory -Path $backup -Force | Out-Null
+    foreach ($name in $names) {
+        $old = Join-Path $Target $name
+        if (Test-Path $old) { Copy-Retry $old (Join-Path $backup $name) }
+    }
+    foreach ($name in $names) {
+        $touched += $name
+        Copy-Retry (Join-Path $Source $name) (Join-Path $Target $name)
+    }
+    Log 'Paket angewendet.'
+    if ($Pending) { Remove-Item $Pending -Force -ErrorAction SilentlyContinue }
+    Remove-Item $Source, $backup -Recurse -Force -ErrorAction SilentlyContinue
+} catch {
+    $reason = $_.Exception.Message
+    $restored = $true
+    foreach ($name in $touched) {
+        $old = Join-Path $backup $name
+        $now = Join-Path $Target $name
+        try {
+            if (-not (Test-Path $old)) { if (Test-Path $now) { Remove-Item $now -Force } }
+            elseif (-not (Test-Path $now) -or (Get-FileHash $old).Hash -ne (Get-FileHash $now).Hash) { Copy-Retry $old $now }
+        } catch { $restored = $false; Log "Nicht wiederhergestellt: $name ($($_.Exception.Message))" }
+    }
+    if ($restored) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
+    else { $reason += " Alter Stand unvollstaendig, Sicherung: $backup" }
+    Log "FEHLER, Update nicht angewendet: $reason"
+    if ($Pending) { try { Add-Content -Path $Pending -Value $reason -Encoding UTF8 } catch { } }
+}
 if ($Restart) { Start-Process (Join-Path $Target 'Setup-Apps.cmd') }
 Remove-Item $PSCommandPath -Force -ErrorAction SilentlyContinue
 '@
@@ -847,10 +889,35 @@ function Start-SelfApply([string]$staging, [bool]$restart) {
     Set-Content -Path $updater -Value (Get-SelfUpdaterScript) -Encoding UTF8
     $target = Get-SelfInstallDir $ScriptDir
     $log = Join-Path $logDir 'self-update.log'
+    # Bleibt liegen, wenn der Updater nicht starten darf oder scheitert (Show-PendingSelfUpdate)
+    $pending = Join-Path $logDir 'self-update.pending'
+    Set-Content -Path $pending -Value ((Split-Path $staging -Leaf) -replace '^setup-apps-', '') -Encoding UTF8
     Write-SelfLog "Wende Update an: $staging -> $target (Neustart: $restart)"
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$target`" -Log `"$log`""
+    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`" -WaitPid $PID -Source `"$staging`" -Target `"$target`" -Log `"$log`" -Pending `"$pending`""
     if ($restart) { $args += ' -Restart' }
     Start-Process powershell.exe -ArgumentList $args -WindowStyle Hidden
+}
+
+# Letztes Selbst-Update nicht angekommen? Grund anzeigen, im Menü über $script:SelfError.
+function Show-PendingSelfUpdate {
+    $pending = Join-Path $CacheDir 'self-update.pending'
+    if (-not (Test-Path $pending)) { return }
+    try {
+        $age = (Get-Date) - (Get-Item $pending).LastWriteTime
+        $lines = @(Get-Content $pending -Encoding UTF8 | Where-Object { $_ })
+    } catch { return }
+    if ($lines.Count -eq 0 -or (Compare-Version $lines[0] $script:Version) -le 0) {
+        if (-not $DryRun) { Remove-Item $pending -Force -ErrorAction SilentlyContinue }
+        return
+    }
+    $reason = ($lines | Select-Object -Skip 1) -join ' '
+    if (-not $reason) {
+        # Updater wartet bis zu 2 Minuten auf das Prozessende, so lange ist nichts verloren
+        if ($age.TotalMinutes -lt 3) { return }
+        $reason = 'Updater ist nicht gelaufen, vielleicht sperrt eine Gruppenrichtlinie Skripte in setup-apps-Cache.'
+    }
+    $script:SelfError = "$($lines[0]) nicht angewendet. $reason"
+    if (-not $Interactive) { Show-SafeColorText "Letztes Selbst-Update fehlgeschlagen: $script:SelfError" -Color Error }
 }
 
 # Hintergrund-Job: neuestes Release laden und stagen, Menü bleibt bedienbar.
@@ -1993,6 +2060,7 @@ if ($InstallTask -or $RemoveTask) {
     return
 }
 if ($Log) { Start-UpdateLog }
+Show-PendingSelfUpdate
 if ($SelfUpdate) {
     Invoke-SelfUpdate
     if ($script:SelfFailed) { exit 2 }

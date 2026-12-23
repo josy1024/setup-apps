@@ -238,6 +238,11 @@ Installs are transactional: the package is extracted to staging under
 state is written last, after junction and shortcut. Config and state
 files carry `"schema": 1`; files without it are read as schema 1, a
 newer schema is warned about and never overwritten blindly.
+Self-update checks write access first, retries locked files for about
+10 seconds per file and restores the old files if something fails. The
+downloaded package is kept, the reason goes to
+`setup-apps-Cache\self-update.log`, and the next start shows it, also when
+the updater could not start at all (e.g. scripts blocked by policy).
 
 ## Architecture
 

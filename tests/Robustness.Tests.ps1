@@ -72,6 +72,74 @@ Describe 'Unbeaufsichtigter Lauf' {
             (Get-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') -Raw).Trim() | Should -Be 'neu'
             Join-Path $CacheDir 'self-update.log' | Should -Exist
             Get-ChildItem $CacheDir -Filter 'setup-apps-apply-*.ps1' | Should -BeNullOrEmpty
+            Join-Path $CacheDir 'self-update.pending' | Should -Not -Exist
+        }
+    }
+
+    Describe 'Selbst-Update scheitert' {
+        BeforeEach {
+            $src = Join-Path $CacheDir 'staging\setup-apps-9.9.9'
+            New-Item -ItemType Directory -Path $src -Force | Out-Null
+            foreach ($name in 'Setup-Apps.ps1', 'apps.csv') {
+                Set-Content (Join-Path $src $name) 'neu'
+                Set-Content (Join-Path $ScriptDir $name) 'alt'
+            }
+            $pending = Join-Path $CacheDir 'self-update.pending'
+            $logFile = Join-Path $CacheDir 'self-update.log'
+            $script:Call = $null
+            function Start-Process { param($FilePath, $ArgumentList, $WindowStyle) $script:Call = $ArgumentList }
+            function Start-Updater {
+                Start-SelfApply $src $false
+                $p = Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -PassThru -ArgumentList ($script:Call -replace '-WaitPid \d+', '-WaitPid 999999')
+                return $p
+            }
+            function Get-InstalledText { foreach ($name in 'Setup-Apps.ps1', 'apps.csv') { (Get-Content (Join-Path $ScriptDir $name) -Raw).Trim() } }
+        }
+        It 'gesperrte Datei: alter Stand komplett, Paket bleibt, nächster Start meldet es' {
+            $lock = [IO.File]::Open((Join-Path $ScriptDir 'apps.csv'), 'Open', 'Read', 'Read')
+            try { (Start-Updater).WaitForExit() } finally { $lock.Close() }
+            Get-InstalledText | Should -Be @('alt', 'alt')
+            Join-Path $src 'Setup-Apps.ps1' | Should -Exist
+            "$src.alt" | Should -Not -Exist
+            Get-Content $logFile -Raw | Should -Match 'FEHLER'
+            Get-Content $logFile -Raw | Should -Not -Match 'Paket angewendet'
+            Show-PendingSelfUpdate
+            $script:Out -join ' ' | Should -Match '9\.9\.9 nicht angewendet\. .*apps\.csv'
+        }
+        It 'kurz gesperrte Datei: wartet und wendet an' {
+            $lock = [IO.File]::Open((Join-Path $ScriptDir 'apps.csv'), 'Open', 'Read', 'Read')
+            try {
+                $p = Start-Updater
+                foreach ($i in 1..100) { if ((Get-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') -Raw) -match 'neu') { break }; Start-Sleep -Milliseconds 100 }
+                Start-Sleep -Milliseconds 700
+            } finally { $lock.Close() }
+            $p.WaitForExit()
+            Get-InstalledText | Should -Be @('neu', 'neu')
+            $pending | Should -Not -Exist
+        }
+        It 'kein Schreibrecht: nichts angefasst, Paket bleibt' {
+            $rule = New-Object Security.AccessControl.FileSystemAccessRule([Security.Principal.WindowsIdentity]::GetCurrent().User, 'Write', 'ContainerInherit,ObjectInherit', 'None', 'Deny')
+            $acl = Get-Acl $ScriptDir; $acl.AddAccessRule($rule); Set-Acl $ScriptDir $acl
+            try { (Start-Updater).WaitForExit() }
+            finally { $acl = Get-Acl $ScriptDir; [void]$acl.RemoveAccessRule($rule); Set-Acl $ScriptDir $acl }
+            Get-InstalledText | Should -Be @('alt', 'alt')
+            Join-Path $src 'Setup-Apps.ps1' | Should -Exist
+            Get-Content $logFile -Raw | Should -Match 'FEHLER'
+            @(Get-Content $pending).Count | Should -BeGreaterThan 1
+        }
+        It 'Updater darf nicht starten: erst Ruhe, nach 3 Minuten Meldung' {
+            Start-SelfApply $src $false
+            Show-PendingSelfUpdate
+            $script:Out | Should -BeNullOrEmpty
+            (Get-Item $pending).LastWriteTime = (Get-Date).AddMinutes(-5)
+            Show-PendingSelfUpdate
+            $script:Out -join ' ' | Should -Match 'Updater ist nicht gelaufen'
+        }
+        It 'Version ist inzwischen da: Meldung weg' {
+            Set-Content $pending '1.0.0', 'alter Fehler'
+            Show-PendingSelfUpdate
+            $script:Out | Should -BeNullOrEmpty
+            $pending | Should -Not -Exist
         }
     }
 
