@@ -106,7 +106,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.6.5'
+$script:Version = '1.6.6'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -283,6 +283,10 @@ function Invoke-CursorMenu([string]$name, $items, [string]$escapeKey = 'z') {
     }
 }
 # === END embedded RelaxedIT.ConsoleMenu ===
+
+# Ja/Nein-Frage: j, ja, y, yes, ok sind Ja. Alles andere (n, nein, no, Enter) ist Nein.
+function Test-YesAnswer([string]$answer) { return ($answer.Trim() -in 'j', 'ja', 'y', 'yes', 'ok') }
+function Read-YesNo([string]$question) { return (Test-YesAnswer (Read-Host "$question (j/n)")) }
 function Show-Help {
     $lines = @(
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = '                          # Menue'; Color = 'Muted' })
@@ -455,7 +459,7 @@ function Invoke-FirstStart($cfg) {
         $n = Test-ListUrl $url
         if ($n -gt 0) { Show-SafeColorText "  ok: $n Apps in $url" -Color Ok; break }
         Show-SafeColorText "  Nicht erreichbar oder leer: $url" -Color Error
-        if ((Read-Host '  Trotzdem verwenden? (j/n)').Trim().ToLower() -eq 'j') { break }
+        if ((Read-YesNo '  Trotzdem verwenden?')) { break }
     }
     $curDir = if ($cfg -and $cfg.AppDir) { $cfg.AppDir } else { Get-DefaultAppDir }
     Write-Host ''
@@ -1018,7 +1022,7 @@ function Invoke-SelfUpdate {
         $script:SelfStaged = [pscustomobject]@{ Version = $version; Staging = $staging }
         Show-SafeColorText "setup-apps $version bereit im Staging." -Color Ok
         if ($Interactive -or -not $script:Elevated) {
-            if ((Read-Host 'Jetzt neu starten und Update anwenden? (j/n)').Trim().ToLower() -eq 'j') {
+            if ((Read-YesNo 'Jetzt neu starten und Update anwenden?')) {
                 Start-SelfApply $staging $true
                 $script:MenuExit = $true
                 Show-SafeColorText 'Neustart läuft ...' -Color Nav
@@ -1490,7 +1494,7 @@ function Invoke-Optimization($apps, $state, [bool]$ask) {
         return $true
     }
     if ($ask) {
-        if ((Read-Host 'Optimierungspotenzial erkannt - laufen lassen? (j/n)').Trim().ToLower() -ne 'j') { return $true }
+        if (-not (Read-YesNo 'Optimierungspotenzial erkannt - laufen lassen?')) { return $true }
     } else {
         Show-SafeColorText 'Optimierungspotenzial erkannt - repariere Junctions/Verknüpfungen ...' -Color Action
     }
@@ -1768,13 +1772,13 @@ function Add-SoftwareInteractive([string]$link) {
     }
     Write-Host ''
     Write-Host "  $($row.Name),github,$($row.Source),$($row.AssetPattern),$($row.Channel),,$($row.Exe),$($row.Description)"
-    if ((Read-Host "In apps.local.csv aufnehmen? (j/n)").Trim().ToLower() -ne 'j') {
+    if (-not (Read-YesNo "In apps.local.csv aufnehmen?")) {
         Show-SafeColorText 'Abgebrochen, nichts geschrieben.' -Color Action; return $null
     }
     $existing = @()
     if (Test-Path $LocalList) { $existing = @(ConvertTo-AppRows (Get-Content $LocalList -Raw)) }
     if ($existing | Where-Object { $_.Name -eq $name }) {
-        if ((Read-Host "$name steht schon in apps.local.csv. Ersetzen? (j/n)").Trim().ToLower() -ne 'j') {
+        if (-not (Read-YesNo "$name steht schon in apps.local.csv. Ersetzen?")) {
             Show-SafeColorText 'Abgebrochen, nichts geschrieben.' -Color Action; return $null
         }
         $existing = @($existing | Where-Object { $_.Name -ne $name })
@@ -1871,7 +1875,7 @@ function Invoke-MenuAddSoftware {
         $script:MenuApps = Import-AppList
         Update-MenuRows
         $sel = @($script:MenuRows | Where-Object { $_.Name -eq $added.Name })
-        if ($sel.Count -gt 0 -and (Read-Host "$($added.Name) jetzt installieren? (j/n)").Trim().ToLower() -eq 'j') {
+        if ($sel.Count -gt 0 -and (Read-YesNo "$($added.Name) jetzt installieren?")) {
             [void](Invoke-Install $sel $script:MenuState)
             if (-not $script:DryRun) { Update-MenuRows }
         }
@@ -1908,7 +1912,7 @@ function Show-AppsMenu {
         switch ($choice) {
             '1' { Invoke-MenuInstall @(Select-Apps $script:MenuRows) }
             '2' {
-                if ((Read-Host 'Wirklich alle installieren? (j/n)').Trim().ToLower() -eq 'j') {
+                if ((Read-YesNo 'Wirklich alle installieren?')) {
                     Invoke-MenuInstall $script:MenuRows
                 }
             }
@@ -2017,7 +2021,7 @@ function Show-Menu($apps, $state) {
         Write-MenuHeader ''
         if ($script:SelfStaged -and $script:SelfPrompted -ne $script:SelfStaged.Version) {
             $script:SelfPrompted = $script:SelfStaged.Version
-            if ((Read-Host "setup-apps $($script:SelfStaged.Version) bereit - anwenden + neu starten? (j/n)").Trim().ToLower() -eq 'j') {
+            if ((Read-YesNo "setup-apps $($script:SelfStaged.Version) bereit - anwenden + neu starten?")) {
                 Start-SelfApply $script:SelfStaged.Staging $true
                 Show-SafeColorText 'Neustart läuft ...' -Color Nav
                 return
@@ -2060,6 +2064,12 @@ if ($InstallTask -or $RemoveTask) {
     return
 }
 if ($Log) { Start-UpdateLog }
+# Liste laden und Apps prüfen dauert, bis dahin soll das Fenster nicht leer wirken
+if ($Interactive) {
+    Show-SafeColorText '==========================================================' -Color Nav
+    Show-SafeColorText -Segments @(@{ Text = '  setup-apps'; Color = 'Nav' }, @{ Text = " $script:Version wird gestartet ..."; Color = 'Text' })
+    Show-SafeColorText '==========================================================' -Color Nav
+}
 Show-PendingSelfUpdate
 if ($SelfUpdate) {
     Invoke-SelfUpdate
@@ -2090,7 +2100,7 @@ if ($Add) {
     $rows = @(Get-StatusRows $apps $state)
     Write-StatusTable $rows $null
     $sel = @($rows | Where-Object { $_.Name -eq $added.Name })
-    if ($sel.Count -gt 0 -and (Read-Host "$($added.Name) jetzt installieren? (j/n)").Trim().ToLower() -eq 'j') {
+    if ($sel.Count -gt 0 -and (Read-YesNo "$($added.Name) jetzt installieren?")) {
         if (-not (Invoke-Install $sel $state)) { exit 2 }
     }
     return

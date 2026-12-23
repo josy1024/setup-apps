@@ -6,7 +6,7 @@
     $script:SemanticColors = @{ Nav = 'Cyan'; Action = 'Yellow'; Warn = 'Yellow'; Ok = 'Green'; Error = 'Red'; Muted = 'Gray'; Text = 'White' }
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $args[0].Name -in 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
+        $args[0].Name -in 'Test-YesAnswer', 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
         'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh', 'Get-SchemaVersion', 'Test-SchemaSupported', 'Get-InstallStagingPath', 'Test-InstallFolderTrusted'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
@@ -165,6 +165,15 @@ Describe 'RelaxedNight Farben' {
     It 'Plaintext bleibt vollstaendig (Farbe ist nur Verstaerker)' {
         $seg = @(@{ Text = '  [1] '; Color = 'Action' }, @{ Text = 'Updates'; Color = 'Text' }, @{ Text = ' (3)'; Color = 'Action' })
         Get-PlainText $seg | Should -Be '  [1] Updates (3)'
+    }
+}
+
+Describe 'Ja/Nein-Fragen' {
+    It "'<A>' ist Ja" -ForEach @(@{ A = 'j' }, @{ A = 'ja' }, @{ A = 'JA ' }, @{ A = 'y' }, @{ A = 'Yes' }, @{ A = 'ok' }) {
+        Test-YesAnswer $A | Should -BeTrue
+    }
+    It "'<A>' ist Nein" -ForEach @(@{ A = 'n' }, @{ A = 'nein' }, @{ A = 'no' }, @{ A = '' }, @{ A = 'jein' }) {
+        Test-YesAnswer $A | Should -BeFalse
     }
 }
 
