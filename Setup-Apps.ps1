@@ -521,7 +521,7 @@ function Get-GitHubHeaders {
 function Write-SharedFile([string]$path, [string]$text) {
     $tmp = "$path.tmp-" + [guid]::NewGuid().ToString('N')
     try {
-        [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding $true))
+        Set-Content -Path $tmp -Value $text -Encoding UTF8 -NoNewline
         for ($i = 1; ; $i++) {
             try {
                 if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) }
