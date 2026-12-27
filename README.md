@@ -243,6 +243,8 @@ Self-update checks write access first, retries locked files for about
 downloaded package is kept, the reason goes to
 `setup-apps-Cache\self-update.log`, and the next start shows it, also when
 the updater could not start at all (e.g. scripts blocked by policy).
+If the same update is applied twice, the updaters take turns and the later
+one only notes in the log that the version is already installed.
 
 ## Architecture
 

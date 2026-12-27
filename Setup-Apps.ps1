@@ -106,7 +106,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.6.7'
+$script:Version = '1.6.8'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -845,28 +845,51 @@ function Copy-Retry([string]$from, [string]$to) {
         catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
     }
 }
+# Immer nur ein Updater tauscht Dateien, ein zweiter wartet hier. Die Sperre
+# loest sich mit dem Prozess, auch nach einem Absturz.
+function Enter-ApplyLock {
+    $dir = Split-Path $Source -Parent
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $until = (Get-Date).AddSeconds(120)
+    while ($true) {
+        try { return [IO.File]::Open((Join-Path $dir 'apply.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch { if ((Get-Date) -ge $until) { throw }; Start-Sleep -Milliseconds 250 }
+    }
+}
+function Get-InstalledVersion {
+    $file = Join-Path $Target 'Setup-Apps.ps1'
+    if ((Test-Path $file) -and (Get-Content $file -Raw) -match "(?m)^\`$script:Version\s*=\s*'([^']+)'") { return $Matches[1] }
+}
+$wanted = (Split-Path $Source -Leaf) -replace '^setup-apps-', ''
 $backup = "$Source.alt"
 $touched = @()
+$lock = $null
 try {
+    $lock = Enter-ApplyLock
     $names = @('Setup-Apps.ps1', 'Setup-Apps.cmd', 'install.ps1', 'apps.csv', 'README.md', 'LICENSE' | Where-Object { Test-Path (Join-Path $Source $_) })
-    if ($names -notcontains 'Setup-Apps.ps1') { throw "Setup-Apps.ps1 fehlt im Paket $Source" }
-    New-Item -ItemType Directory -Path $Target -Force | Out-Null
-    $probe = Join-Path $Target ('schreibtest-' + [guid]::NewGuid().ToString('N'))
-    [IO.File]::WriteAllText($probe, 'x')
-    Remove-Item $probe -Force
-    if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
-    New-Item -ItemType Directory -Path $backup -Force | Out-Null
-    foreach ($name in $names) {
-        $old = Join-Path $Target $name
-        if (Test-Path $old) { Copy-Retry $old (Join-Path $backup $name) }
+    if ($names -notcontains 'Setup-Apps.ps1' -and (Get-InstalledVersion) -eq $wanted) {
+        # Ein anderer Updater war schneller und hat das Paket schon aufgeraeumt
+        Log "Version $wanted ist schon installiert, nichts zu tun."
+    } else {
+        if ($names -notcontains 'Setup-Apps.ps1') { throw "Setup-Apps.ps1 fehlt im Paket $Source" }
+        New-Item -ItemType Directory -Path $Target -Force | Out-Null
+        $probe = Join-Path $Target ('schreibtest-' + [guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllText($probe, 'x')
+        Remove-Item $probe -Force
+        if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
+        New-Item -ItemType Directory -Path $backup -Force | Out-Null
+        foreach ($name in $names) {
+            $old = Join-Path $Target $name
+            if (Test-Path $old) { Copy-Retry $old (Join-Path $backup $name) }
+        }
+        foreach ($name in $names) {
+            $touched += $name
+            Copy-Retry (Join-Path $Source $name) (Join-Path $Target $name)
+        }
+        Log 'Paket angewendet.'
+        if ($Pending) { Remove-Item $Pending -Force -ErrorAction SilentlyContinue }
+        Remove-Item $Source, $backup -Recurse -Force -ErrorAction SilentlyContinue
     }
-    foreach ($name in $names) {
-        $touched += $name
-        Copy-Retry (Join-Path $Source $name) (Join-Path $Target $name)
-    }
-    Log 'Paket angewendet.'
-    if ($Pending) { Remove-Item $Pending -Force -ErrorAction SilentlyContinue }
-    Remove-Item $Source, $backup -Recurse -Force -ErrorAction SilentlyContinue
 } catch {
     $reason = $_.Exception.Message
     $restored = $true
@@ -878,11 +901,19 @@ try {
             elseif (-not (Test-Path $now) -or (Get-FileHash $old).Hash -ne (Get-FileHash $now).Hash) { Copy-Retry $old $now }
         } catch { $restored = $false; Log "Nicht wiederhergestellt: $name ($($_.Exception.Message))" }
     }
-    if ($restored) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
+    # ohne Sperre gehoert die Sicherung einem anderen Updater
+    if (-not $lock) { $reason = "Keine Sperre bekommen, laeuft noch ein Updater? $reason" }
+    elseif ($restored) { Remove-Item $backup -Recurse -Force -ErrorAction SilentlyContinue }
     else { $reason += " Alter Stand unvollstaendig, Sicherung: $backup" }
     Log "FEHLER, Update nicht angewendet: $reason"
-    if ($Pending) { try { Add-Content -Path $Pending -Value $reason -Encoding UTF8 } catch { } }
-}
+    if ($Pending) {
+        try {
+            # Erste Zeile ist immer die Version, auch wenn ein anderer Updater die Datei schon geloescht hat
+            if (-not (Test-Path $Pending)) { Set-Content -Path $Pending -Value $wanted -Encoding UTF8 }
+            Add-Content -Path $Pending -Value $reason -Encoding UTF8
+        } catch { }
+    }
+} finally { if ($lock) { $lock.Dispose() } }
 if ($Restart) { Start-Process (Join-Path $Target 'Setup-Apps.cmd') }
 Remove-Item $PSCommandPath -Force -ErrorAction SilentlyContinue
 '@
