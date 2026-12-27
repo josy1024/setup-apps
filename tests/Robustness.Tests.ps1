@@ -93,6 +93,12 @@ Describe 'Unbeaufsichtigter Lauf' {
                 $p = Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -PassThru -ArgumentList ($script:Call -replace '-WaitPid \d+', '-WaitPid 999999')
                 return $p
             }
+            # Aufruf eines Updaters, dessen Pending-Datei ein anderer schon weggeräumt hat
+            function Get-SecondCall {
+                Start-SelfApply $src $false
+                Remove-Item $pending -Force
+                return $script:Call
+            }
             function Get-InstalledText { foreach ($name in 'Setup-Apps.ps1', 'apps.csv') { (Get-Content (Join-Path $ScriptDir $name) -Raw).Trim() } }
         }
         It 'gesperrte Datei: alter Stand komplett, Paket bleibt, nächster Start meldet es' {
@@ -126,6 +132,45 @@ Describe 'Unbeaufsichtigter Lauf' {
             Join-Path $src 'Setup-Apps.ps1' | Should -Exist
             Get-Content $logFile -Raw | Should -Match 'FEHLER'
             @(Get-Content $pending).Count | Should -BeGreaterThan 1
+        }
+        It 'zweimal angewendet: der zweite Updater findet die Version vor und meldet keinen Fehler' {
+            Set-Content (Join-Path $src 'Setup-Apps.ps1') "`$script:Version = '9.9.9'"
+            (Start-Updater).WaitForExit()
+            $src | Should -Not -Exist
+            # Der zweite wurde vorher gestartet und hat nur länger gewartet: keine neue Pending-Datei
+            Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -Wait -ArgumentList ((Get-SecondCall) -replace '-WaitPid \d+', '-WaitPid 999999')
+            $text = Get-Content $logFile -Raw
+            $text | Should -Not -Match 'FEHLER'
+            $text | Should -Match '9\.9\.9 ist schon installiert'
+            $pending | Should -Not -Exist
+            (Get-InstalledText)[0] | Should -Match '9\.9\.9'
+            Show-PendingSelfUpdate
+            $script:Out | Should -BeNullOrEmpty
+        }
+        It 'Paket weg, aber alte Version installiert: bleibt ein Fehler und nennt die Version' {
+            Set-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') "`$script:Version = '1.0.0'"
+            $call = Get-SecondCall
+            Remove-Item $src -Recurse -Force
+            Microsoft.PowerShell.Management\Start-Process (Get-Process -Id $PID).Path -Wait -ArgumentList ($call -replace '-WaitPid \d+', '-WaitPid 999999')
+            Get-Content $logFile -Raw | Should -Match 'FEHLER'
+            @(Get-Content $pending)[0] | Should -Be '9.9.9'
+            Show-PendingSelfUpdate
+            $script:Out -join ' ' | Should -Match '9\.9\.9 nicht angewendet\. .*fehlt im Paket'
+        }
+        It 'zwei Updater gleichzeitig: der zweite wartet, bis der erste fertig ist' {
+            $lock = [IO.File]::Open((Join-Path (Split-Path $src -Parent) 'apply.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+            try {
+                $p = Start-Updater
+                foreach ($i in 1..100) { if (Test-Path $logFile) { if ((Get-Content $logFile -Raw) -match 'Updater startet') { break } }; Start-Sleep -Milliseconds 100 }
+                Start-Sleep -Milliseconds 1500
+                Get-InstalledText | Should -Be @('alt', 'alt')
+                # der erste wird fertig
+                Set-Content (Join-Path $ScriptDir 'Setup-Apps.ps1') "`$script:Version = '9.9.9'"
+                Remove-Item $src -Recurse -Force
+            } finally { $lock.Close() }
+            $p.WaitForExit()
+            Get-Content $logFile -Raw | Should -Not -Match 'FEHLER'
+            (Get-InstalledText)[0] | Should -Match '9\.9\.9'
         }
         It 'Updater darf nicht starten: erst Ruhe, nach 3 Minuten Meldung' {
             Start-SelfApply $src $false
