@@ -135,7 +135,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.9.0'
+$script:Version = '1.9.1'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $Config -or $InstallTask -or $RemoveTask -or $Help)
 # -Config/-ConfigDir gleich sichern: $config und $ConfigDir heißen weiter unten
 # die eigenen Settings von setup-apps und würden die Parameter überschreiben.
@@ -448,6 +448,34 @@ function Get-SchemaVersion($obj) {
 }
 function Test-SchemaSupported([int]$version) { return ($version -le $script:SchemaVersion) }
 
+# Reparatur: Bis 1.9.0 schrieb Save-Config ohne -Depth, PowerShell schnitt
+# GitFolders-Objekte auf "@{Name=...; Repo=...; Path=...; Branch=...}"-Strings
+# ab. Solche Eintraege beim Laden zurueck in Objekte parsen, damit sie wieder
+# auftauchen statt neu eingetragen werden zu muessen. Feldgrenzen sind
+# Name=/Repo=/Path=/Branch=, ein Semikolon im Pfad bleibt so erhalten.
+# Unparsbares bleibt unveraendert stehen (Warnung in Read-Config, kein Loeschen).
+function Repair-GitFolderEntry($entry) {
+    if ($entry -isnot [string]) { return $entry }
+    $text = $entry.Trim()
+    if (-not ($text.StartsWith('@{') -and $text.EndsWith('}'))) { return $entry }
+    $inner = $text.Substring(2, $text.Length - 3)
+    $fields = @{}
+    $matches = [regex]::Matches($inner, '(?:^|;\s*)(Name|Repo|Path|Branch)=')
+    if ($matches.Count -eq 0) { return $entry }
+    for ($i = 0; $i -lt $matches.Count; $i++) {
+        $start = $matches[$i].Index + $matches[$i].Length
+        $end = if ($i + 1 -lt $matches.Count) { $matches[$i + 1].Index } else { $inner.Length }
+        $fields[$matches[$i].Groups[1].Value] = $inner.Substring($start, $end - $start).Trim()
+    }
+    if (-not $fields['Repo'] -or -not $fields['Path']) { return $entry }
+    return [pscustomobject]@{
+        Name   = if ($fields['Name']) { $fields['Name'] } else { ($fields['Repo'] -split '/')[-1] }
+        Repo   = $fields['Repo']
+        Path   = $fields['Path']
+        Branch = if ($fields['Branch']) { $fields['Branch'] } else { 'main' }
+    }
+}
+
 function Read-Config {
     if (Test-Path $ConfigFile) {
         try {
@@ -455,6 +483,15 @@ function Read-Config {
             if (-not (Test-SchemaSupported (Get-SchemaVersion $cfg))) {
                 $script:ConfigSchemaTooNew = $true
                 Write-Warning "Konfiguration hat Schema $(Get-SchemaVersion $cfg), dieses setup-apps kennt nur $script:SchemaVersion - wird nicht ueberschrieben: $ConfigFile"
+            }
+            if ($cfg -and $cfg.PSObject.Properties['GitFolders']) {
+                $cfg.GitFolders = @($cfg.GitFolders | ForEach-Object {
+                    $fixed = Repair-GitFolderEntry $_
+                    if ($fixed -is [string] -and $fixed) {
+                        Write-Warning "GitFolders-Eintrag in der Konfiguration nicht lesbar, bleibt erhalten: $fixed"
+                    }
+                    $fixed
+                })
             }
             return $cfg
         } catch { Write-Warning "Konfiguration unlesbar: $ConfigFile" }
@@ -470,10 +507,16 @@ function Save-Config([string]$appDir, [string]$listUrl, $customLists, $gitFolder
     if ($null -eq $gitFolders) {
         $gitFolders = if ($old -and $old.PSObject.Properties['GitFolders']) { @($old.GitFolders) } else { @() }
     }
+    # Unparsbare Alt-Eintraege (Strings) nicht beim Speichern verlieren
+    if ($old -and $old.PSObject.Properties['GitFolders']) {
+        foreach ($e in @($old.GitFolders)) {
+            if ($e -is [string] -and $e -and @($gitFolders) -notcontains $e) { $gitFolders = @($gitFolders) + $e }
+        }
+    }
     if ($script:ConfigSchemaTooNew) { Write-Warning "Konfiguration nicht gespeichert (Schema zu neu): $ConfigFile"; return }
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     [pscustomobject]@{ schema = $script:SchemaVersion; AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists); GitFolders = @($gitFolders) } |
-        ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
+        ConvertTo-Json -Depth 5 | Set-Content -Path $ConfigFile -Encoding UTF8
     Show-SafeColorText "Gespeichert: $ConfigFile" -Color Muted
 }
 
