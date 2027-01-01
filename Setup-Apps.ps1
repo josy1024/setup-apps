@@ -122,9 +122,9 @@ param(
     [string]$GitPath,
     [string]$GitBranch,
     [string]$GitName,
-    [switch]$Config,
+    [Alias('Config')][switch]$ConfigMode,
     [Parameter(Position = 0)][string]$ConfigPath,
-    [string]$ConfigDir,
+    [Alias('ConfigDir')][string]$ConfigDirParam,
     [switch]$Help,
     [Alias('AllowAdmin')][switch]$AllowElevated
 )
@@ -139,15 +139,16 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.9.1'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $GitPath -or $Config -or $InstallTask -or $RemoveTask -or $Help)
-# -Config/-ConfigDir gleich sichern: $config und $ConfigDir heißen weiter unten
-# die eigenen Settings von setup-apps und würden die Parameter überschreiben.
+$script:Version = '1.9.2'
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $GitPath -or $ConfigMode -or $InstallTask -or $RemoveTask -or $Help)
+# -Config/-ConfigDir gleich sichern. Parameter heißen intern ConfigMode/
+# ConfigDirParam, weil $config und $ConfigDir weiter unten die eigenen
+# Settings von setup-apps sind (Kollision = Startfehler in 1.9.1).
 # -Config ist ein Schalter, der Pfad kommt positional dahinter, damit
 # "-Config" ohne Pfad die Vorschlagsliste zeigen kann.
-$script:EnvConfigRequested = [bool]$Config
+$script:EnvConfigRequested = [bool]$ConfigMode
 $script:EnvConfigPath = $ConfigPath
-$script:EnvConfigDir  = $ConfigDir
+$script:EnvConfigDir  = $ConfigDirParam
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
 # embedded-sha256: 5e273b9b44f3a998f6a34e54897ed0b01935bc9c8f9f9777ee1ced67742a93ba
