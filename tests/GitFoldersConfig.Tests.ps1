@@ -100,4 +100,49 @@ Describe 'GitFolders Config' {
             @((Read-Config -WarningAction SilentlyContinue).GitFolders)[0] | Should -Be 'kaputt'
         }
     }
+
+    Describe 'Vorhandenes Git-Repo übernehmen' {
+        It 'Remote-URL normalisieren: https, ssh, fremde URL' {
+            ConvertTo-GitFolderRepo 'https://github.com/josy1024/prusaslicer-lua.git' | Should -Be 'josy1024/prusaslicer-lua'
+            ConvertTo-GitFolderRepo 'git@github.com:josy1024/prusaslicer-lua.git' | Should -Be 'josy1024/prusaslicer-lua'
+            ConvertTo-GitFolderRepo 'ssh://git@github.com/josy1024/prusaslicer-lua' | Should -Be 'josy1024/prusaslicer-lua'
+            ConvertTo-GitFolderRepo 'https://git.example.org/team/repo.git' | Should -Be 'https://git.example.org/team/repo.git'
+            ConvertTo-GitFolderRepo '' | Should -BeNullOrEmpty
+        }
+
+        It 'Probe baut Eintrag mit Name aus Repo' {
+            $r = Get-GitFolderEntryFromProbe 'https://github.com/josy1024/prusaslicer-lua.git' 'main' 'C:\lua' ''
+            $r.Problem | Should -BeNullOrEmpty
+            $r.Entry.Name | Should -Be 'prusaslicer-lua'
+            $r.Entry.Repo | Should -Be 'josy1024/prusaslicer-lua'
+            $r.Entry.Branch | Should -Be 'main'
+        }
+
+        It 'kein Remote oder detached HEAD: Problem, kein Eintrag' {
+            (Get-GitFolderEntryFromProbe '' 'main' 'C:\lua' '').Entry | Should -BeNullOrEmpty
+            (Get-GitFolderEntryFromProbe '' 'main' 'C:\lua' '').Problem | Should -Match 'Remote'
+            (Get-GitFolderEntryFromProbe 'https://github.com/o/r.git' 'HEAD' 'C:\lua' '').Problem | Should -Match 'detached'
+        }
+
+        It 'Kandidaten: eingetragene und Duplikate fallen raus' {
+            $c = @(Select-GitFolderCandidates @('C:\a', 'C:\b', 'C:\A\') @('C:\b'))
+            $c.Count | Should -Be 1
+            $c[0] | Should -Be 'C:\a'
+        }
+
+        It 'Add-GitFolder nur mit Pfad liest Repo und Branch aus dem Ordner' {
+            if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Set-ItResult -Skipped -Because 'kein git'; return }
+            $repoDir = Join-Path $script:Root 'lua'
+            New-Item -ItemType Directory -Path $repoDir -Force | Out-Null
+            & git -C $repoDir init -b main -q
+            & git -C $repoDir remote add origin 'https://github.com/josy1024/prusaslicer-lua.git'
+            $script:GitFolders = @(); $script:CustomLists = @()
+            $config = $null; $AppDir = $script:Root; $ListUrl = 'lokal'
+            $entry = Add-GitFolder '' $repoDir '' ''
+            $entry.Name | Should -Be 'prusaslicer-lua'
+            $entry.Repo | Should -Be 'josy1024/prusaslicer-lua'
+            $entry.Branch | Should -Be 'main'
+            (Read-Config).GitFolders[0].Repo | Should -Be 'josy1024/prusaslicer-lua'
+        }
+    }
 }

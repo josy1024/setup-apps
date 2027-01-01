@@ -36,6 +36,9 @@
 
   Git-Ordner (GitFolders in setup-apps.config.json, Menü [3] > [5] oder
   -AddGit <Repo> -GitPath <Pfad>): lokale Arbeitskopien, die bei [1]/-Update
+  Ist der Pfad schon ein Git-Repo, genügt -GitPath <Pfad> allein: Repo
+  (origin) und Branch werden aus dem Ordner ausgelesen und übernommen,
+  im Menü gibt es dafür auch Vorschläge vorhandener Git-Ordner.
   mit aktualisiert werden (klonen oder pull --ff-only). Pfade werden in
   $env:-Form gespeichert, z. B. $env:APPDATA\PrusaSlicer3-dev\lua, und erst
   zur Laufzeit aufgelöst. Lokale Änderungen werden nie überschrieben:
@@ -86,6 +89,7 @@
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
   .\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"  # Git-Ordner aufnehmen
+  .\Setup-Apps.ps1 -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"  # vorhandenes Repo übernehmen (Repo/Branch aus dem Ordner)
   .\Setup-Apps.ps1 -Config                              # .env-Dateien suchen und vorschlagen
   .\Setup-Apps.ps1 -Config C:\Tools\skript\.env       # .env im json-config-editor bearbeiten
   .\Setup-Apps.ps1 -Config "$env:APPDATA\PrusaSlicer3-dev\lua\tools\.env.example" -ConfigDir "$env:APPDATA\prusaslicer-lua"
@@ -116,7 +120,7 @@ param(
     [string]$AddList,
     [string]$AddGit,
     [string]$GitPath,
-    [string]$GitBranch = 'main',
+    [string]$GitBranch,
     [string]$GitName,
     [switch]$Config,
     [Parameter(Position = 0)][string]$ConfigPath,
@@ -136,7 +140,7 @@ $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
 $script:Version = '1.9.1'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $Config -or $InstallTask -or $RemoveTask -or $Help)
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $GitPath -or $Config -or $InstallTask -or $RemoveTask -or $Help)
 # -Config/-ConfigDir gleich sichern: $config und $ConfigDir heißen weiter unten
 # die eigenen Settings von setup-apps und würden die Parameter überschreiben.
 # -Config ist ein Schalter, der Pfad kommt positional dahinter, damit
@@ -1808,7 +1812,78 @@ function Update-GitFolder($g) {
     }
     Show-SafeColorText "  $name aktuell." -Color Ok
 }
+# Vorhandenes Git-Repo uebernehmen: Remote-URL auf owner/repo normalisieren
+# (GitHub https/ssh), andere URLs unveraendert lassen.
+function ConvertTo-GitFolderRepo([string]$remoteUrl) {
+    if (-not $remoteUrl) { return $null }
+    $u = $remoteUrl.Trim()
+    if ($u -match '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?$') { return $Matches[1] }
+    return $u
+}
+# Aus git-Ausgabe (Remote-URL + Branch) den Eintrag bauen, rein/testbar.
+# Kein Remote oder detached HEAD: Problem melden, nichts raten.
+function Get-GitFolderEntryFromProbe([string]$remoteUrl, [string]$branch, [string]$path, [string]$name) {
+    if (-not $remoteUrl) { return [pscustomobject]@{ Entry = $null; Problem = 'kein Remote (origin) im Ordner gefunden' } }
+    if (-not $branch -or $branch -eq 'HEAD') { return [pscustomobject]@{ Entry = $null; Problem = 'detached HEAD, kein Branch ausgecheckt' } }
+    $repo = ConvertTo-GitFolderRepo $remoteUrl
+    if (-not $name) { $name = Get-GitFolderName $repo }
+    return [pscustomobject]@{
+        Entry = [pscustomobject]@{ Name = $name; Repo = $repo; Path = (ConvertTo-EnvPath $path); Branch = $branch }
+        Problem = $null
+    }
+}
+# Repo/Branch aus vorhandenem Ordner auslesen, aendert nichts im Ordner.
+function Get-ExistingGitFolderInfo([string]$path, [string]$name) {
+    $resolved = Resolve-EnvPath $path
+    if (-not (Test-Path (Join-Path $resolved '.git'))) {
+        return [pscustomobject]@{ Entry = $null; Problem = "$path ist kein vorhandenes Git-Repo" }
+    }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Entry = $null; Problem = 'git ist nicht installiert oder nicht im PATH' }
+    }
+    $remote = Invoke-Git @('-C', $resolved, 'remote', 'get-url', 'origin')
+    $branch = Invoke-Git @('-C', $resolved, 'rev-parse', '--abbrev-ref', 'HEAD')
+    return Get-GitFolderEntryFromProbe $(if ($remote.Code -eq 0) { $remote.Text } else { $null }) $branch.Text $path $name
+}
+# Kandidaten fuer die Uebernahme: vorhandene Git-Ordner, die noch nicht
+# eingetragen sind. Rein/testbar, Eingabe sind Pfade.
+function Select-GitFolderCandidates($paths, $registeredPaths) {
+    $known = @($registeredPaths | ForEach-Object { (Resolve-EnvPath $_).TrimEnd('\').ToLowerInvariant() })
+    $seen = @{}; $out = @()
+    foreach ($path in @($paths)) {
+        if (-not $path) { continue }
+        $key = (Resolve-EnvPath $path).TrimEnd('\').ToLowerInvariant()
+        if ($seen.ContainsKey($key) -or $known -contains $key) { continue }
+        $seen[$key] = $true; $out += $path
+    }
+    return $out
+}
+function Find-GitFolderCandidates {
+    $found = @()
+    $roots = @()
+    if ($AppDir -and (Test-Path $AppDir)) { $roots += Get-ChildItem $AppDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'setup-apps-Cache', 'setup-apps-Config' } }
+    if ($env:APPDATA -and (Test-Path $env:APPDATA)) {
+        $roots += Get-ChildItem $env:APPDATA -Directory -ErrorAction SilentlyContinue
+        $roots += Get-ChildItem $env:APPDATA -Directory -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue }
+    }
+    foreach ($d in $roots) {
+        if (Test-Path (Join-Path $d.FullName '.git')) { $found += $d.FullName }
+    }
+    return @(Select-GitFolderCandidates $found @($script:GitFolders | ForEach-Object { $_.Path }))
+}
 function Add-GitFolder([string]$repo, [string]$path, [string]$name, [string]$branch) {
+    # Vorhandenes Repo ohne Repo/Branch-Angabe: aus dem Ordner auslesen
+    $resolved = Resolve-EnvPath $path
+    if ((-not $repo -or -not $branch) -and (Test-Path (Join-Path $resolved '.git'))) {
+        $info = Get-ExistingGitFolderInfo $path $name
+        if (-not $repo) {
+            if (-not $info.Entry) { throw "Git-Ordner nicht uebernommen: $($info.Problem). Repo/Branch bitte manuell angeben (-AddGit <repo> -GitPath <pfad> -GitBranch <branch>)." }
+            $repo = $info.Entry.Repo
+            if (-not $name) { $name = $info.Entry.Name }
+        }
+        if (-not $branch -and $info.Entry) { $branch = $info.Entry.Branch }
+    }
+    if (-not $repo) { throw 'Git-Ordner braucht ein Repo (-AddGit <repo>) oder einen vorhandenen Git-Ordner als -GitPath.' }
     if (-not $branch) { $branch = 'main' }
     if (-not $name) { $name = Get-GitFolderName $repo }
     $stored = ConvertTo-EnvPath $path
@@ -1834,7 +1909,7 @@ function Show-GitFolders {
             Write-Host "  [$($i + 1)] $($g.Name)  $($g.Repo) ($($g.Branch)) -> $($g.Path)"
         }
         Write-Host ''
-        Write-Host '  [a] hinzufügen   -Nummer = entfernen   Enter = zurück'
+        Write-Host '  [a] hinzufügen / Ordner übernehmen   [u] vorhandene Git-Ordner vorschlagen   -Nummer = entfernen   Enter = zurück'
         $in = (Read-Host 'Eingabe').Trim()
         if (-not $in) { return }
         if ($in -match '^-(\\d+)$') {
@@ -1850,15 +1925,41 @@ function Show-GitFolders {
             }
             Wait-Enter
         } elseif ($in -ieq 'a') {
-            $repo = (Read-Host '  Repo (owner/repo oder URL)').Trim()
-            if ($repo) {
-                $defName = Get-GitFolderName $repo
-                $name = (Read-Host "  Name [Enter = $defName]").Trim()
-                if (-not $name) { $name = $defName }
-                $path = (Read-Host '  Pfad (z. B. $env:APPDATA\PrusaSlicer3-dev\lua)').Trim()
-                $branch = (Read-Host '  Branch [Enter = main]').Trim()
-                if ($path) {
-                    try { [void](Add-GitFolder $repo $path $name $branch) }
+            $path = (Read-Host '  Pfad (z. B. $env:APPDATA\PrusaSlicer3-dev\lua)').Trim()
+            if ($path) {
+                $info = Get-ExistingGitFolderInfo $path ''
+                if ($info.Entry) {
+                    Write-Host "  Erkannt: $($info.Entry.Repo) ($($info.Entry.Branch)) -> $($info.Entry.Path)"
+                    if (Read-YesNo '  So in die Auto-Update-Verwaltung übernehmen?') {
+                        try { [void](Add-GitFolder '' $path '' '') }
+                        catch { Show-SafeColorText "  $($_.Exception.Message)" -Color Error }
+                    }
+                } else {
+                    Show-SafeColorText "  $($info.Problem) - Repo/Branch manuell:" -Color Action
+                    $repo = (Read-Host '  Repo (owner/repo oder URL)').Trim()
+                    if ($repo) {
+                        $defName = Get-GitFolderName $repo
+                        $name = (Read-Host "  Name [Enter = $defName]").Trim()
+                        if (-not $name) { $name = $defName }
+                        $branch = (Read-Host '  Branch [Enter = main]').Trim()
+                        try { [void](Add-GitFolder $repo $path $name $branch) }
+                        catch { Show-SafeColorText "  $($_.Exception.Message)" -Color Error }
+                    }
+                }
+            }
+            Wait-Enter
+        } elseif ($in -ieq 'u') {
+            $cands = @(Find-GitFolderCandidates)
+            if ($cands.Count -eq 0) { Show-SafeColorText '  Keine weiteren Git-Ordner gefunden.' -Color Muted }
+            for ($i = 0; $i -lt $cands.Count; $i++) {
+                $info = Get-ExistingGitFolderInfo $cands[$i] ''
+                $label = if ($info.Entry) { "$($info.Entry.Repo) ($($info.Entry.Branch))" } else { $info.Problem }
+                Write-Host "  [$($i + 1)] $label -> $(ConvertTo-EnvPath $cands[$i])"
+            }
+            if ($cands.Count -gt 0) {
+                $pick = (Read-Host '  Nummer übernehmen, Enter = zurück').Trim()
+                if ($pick -match '^\d+$' -and [int]$pick -ge 1 -and [int]$pick -le $cands.Count) {
+                    try { [void](Add-GitFolder '' $cands[[int]$pick - 1] '' '') }
                     catch { Show-SafeColorText "  $($_.Exception.Message)" -Color Error }
                 }
             }
@@ -2787,7 +2888,7 @@ if ($SelfUpdate) {
     return
 }
 if ($AddList) { [void](Add-CustomList $AddList) }
-if ($AddGit) {
+if ($AddGit -or $GitPath) {
     if (-not $GitPath) { Show-SafeColorText '-AddGit braucht -GitPath <pfad>.' -Color Error; exit 1 }
     try { [void](Add-GitFolder $AddGit $GitPath $GitName $GitBranch) }
     catch { Show-SafeColorText $_.Exception.Message -Color Error; exit 2 }
@@ -2859,7 +2960,7 @@ if ($Check) {
     return
 }
 # -AddList allein nimmt nur die Liste auf und zeigt den Status, installiert nichts
-if (($AddList -or $AddGit) -and -not ($Update -or $All -or $Install)) { return }
+if (($AddList -or $AddGit -or $GitPath) -and -not ($Update -or $All -or $Install)) { return }
 
 $selected = @()
 $unknown = @()
