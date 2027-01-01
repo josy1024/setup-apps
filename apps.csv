@@ -4,3 +4,4 @@ PrusaSlicer,github,prusa3d/PrusaSlicer,\.zip$,pre,^version_3\.,PrusaSlicer.exe,P
 audiosynth,github,josy1024/audiosynth,win-x64\.zip$,pre,,audiosynth.exe,Keyboard audio player (newest release)
 OpenSCAD,github,openscad/openscad,x86-64\.zip$,pre,,openscad.exe,OpenSCAD newest incl. RC (last stable is 2021.01)
 setup-apps,github,josy1024/setup-apps,setup-apps-.*\.zip,stable,,Setup-Apps.cmd,This tool itself (staged self-update with restart)
+json-config-editor,github,josy1024/json-config-editor,JsonConfigEditor-.*-win-x64\.zip,stable,,JsonConfigEditor.exe,Config editor for appsettings.json and .env files (needs .NET 10 Desktop Runtime)

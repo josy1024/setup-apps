@@ -40,6 +40,11 @@
   $env:-Form gespeichert, z. B. $env:APPDATA\PrusaSlicer3-dev\lua, und erst
   zur Laufzeit aufgelöst. Lokale Änderungen werden nie überschrieben:
   dirty oder divergiert = Warnung und überspringen, kein Reset/Force.
+  Config bearbeiten: -Config <Pfad> öffnet eine .env im json-config-editor
+  (Menü [5] > [5]). Fehlt die .env, wird sie aus .example.env/.env.example
+  daneben kopiert, nie überschrieben. Mit -ConfigDir <Ordner> liegt die echte
+  .env woanders als die Beispiel-Datei (Beispiel im Repo, .env in der Config).
+  Läuft ohne Listen-Abruf, also schnell und offline.
 
   Beim ersten Start im Menü fragt das Skript nach Online-Liste und Zielordner und
   speichert beides in %APPDATA%\setup-apps\setup-apps.config.json.
@@ -75,6 +80,8 @@
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
   .\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"  # Git-Ordner aufnehmen
+  .\Setup-Apps.ps1 -Config C:\Tools\skript\.env       # .env im json-config-editor bearbeiten
+  .\Setup-Apps.ps1 -Config "$env:APPDATA\PrusaSlicer3-dev\lua\tools\.env.example" -ConfigDir "$env:APPDATA\prusaslicer-lua"
 #>
 [CmdletBinding()]
 param(
@@ -104,6 +111,8 @@ param(
     [string]$GitPath,
     [string]$GitBranch = 'main',
     [string]$GitName,
+    [string]$Config,
+    [string]$ConfigDir,
     [switch]$Help,
     [Alias('AllowAdmin')][switch]$AllowElevated
 )
@@ -118,8 +127,12 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.7.0'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $InstallTask -or $RemoveTask -or $Help)
+$script:Version = '1.8.0'
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $Config -or $InstallTask -or $RemoveTask -or $Help)
+# -Config/-ConfigDir gleich sichern: $config und $ConfigDir heißen weiter unten
+# die eigenen Settings von setup-apps und würden die Parameter überschreiben
+$script:EnvConfigPath = $Config
+$script:EnvConfigDir  = $ConfigDir
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
 # embedded-sha256: 5e273b9b44f3a998f6a34e54897ed0b01935bc9c8f9f9777ee1ced67742a93ba
@@ -311,6 +324,7 @@ function Show-Help {
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Install'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<Name,Name>'; Color = 'Error' }, @{ Text = '       # bestimmte Apps installieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-SelfUpdate'; Color = 'Action' }, @{ Text = '              # setup-apps selbst aktualisieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Check'; Color = 'Action' }, @{ Text = '                   # Optimierung pruefen'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Config'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<pfad>'; Color = 'Error' }, @{ Text = '          # .env bearbeiten (json-config-editor)'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Help'; Color = 'Action' }, @{ Text = '                    # diese Hilfe'; Color = 'Muted' })
     )
     Show-SafeColorText -Text 'setup-apps - Portable Apps aus GitHub-Releases, ohne Adminrechte' -Color Nav
@@ -2130,6 +2144,144 @@ function Show-CustomLists {
     }
 }
 
+# --- Config bearbeiten: .env im json-config-editor ---------------------------
+# Beispiel-Datei (.example.env/.env.example, Defaults) und echte .env dürfen in
+# verschiedenen Ordnern liegen: Beispiel im Repo/Programmordner, .env in der
+# Config (-ConfigDir). Kopiert wird nur, wenn die .env fehlt, nie überschrieben.
+function Expand-EnvPathVars([string]$value) {
+    if (-not $value) { return $value }
+    $v = $value.Trim().Trim('"').Trim()
+    $v = [regex]::Replace($v, '\$env:([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}', {
+        param($m)
+        $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        $found = [Environment]::GetEnvironmentVariable($name)
+        if ($null -eq $found) { return $m.Value }
+        return $found
+    }, 'IgnoreCase')
+    return [Environment]::ExpandEnvironmentVariables($v)
+}
+
+function Get-EnvExampleIn([string]$dir) {
+    foreach ($name in '.example.env', '.env.example') {
+        $candidate = Join-Path $dir $name
+        if (Test-Path $candidate) { return $candidate }
+    }
+    return $null
+}
+
+# Pfad (.env, Beispiel-Datei oder Ordner) + optionaler Zielordner -> Beispiel/.env.
+# Error gesetzt = nichts anfassen, Meldung zeigen, Exit 1.
+function Resolve-EnvConfigPath([string]$path, [string]$targetDir) {
+    $full = Expand-EnvPathVars $path
+    $target = Expand-EnvPathVars $targetDir
+    $example = $null
+    $user = $null
+    if (Test-Path $full -PathType Container) {
+        $example = Get-EnvExampleIn $full
+        $user = if ($target) { Join-Path $target '.env' } else { Join-Path $full '.env' }
+    } else {
+        $leaf = Split-Path -Leaf $full
+        $dir = Split-Path -Parent $full
+        if ($leaf -in '.example.env', '.env.example') {
+            if (Test-Path $full) { $example = $full }
+            $user = if ($target) { Join-Path $target '.env' } else { Join-Path $dir '.env' }
+        } elseif ($leaf -eq '.env') {
+            $example = Get-EnvExampleIn $dir
+            $user = if ($target) { Join-Path $target '.env' } else { $full }
+        } else {
+            return [pscustomobject]@{ Example = $null; User = $null
+                Error = "Keine .env-Datei: $full (erwartet .env, .example.env, .env.example oder ein Ordner damit)" }
+        }
+    }
+    if (-not $example -and -not (Test-Path $user)) {
+        return [pscustomobject]@{ Example = $null; User = $user
+            Error = "Weder .example.env/.env.example noch .env gefunden: $full" }
+    }
+    return [pscustomobject]@{ Example = $example; User = $user; Error = $null }
+}
+
+# Reine Kopier-Entscheidung: copy = Beispiel kopieren, keep = .env ist da, missing = beides fehlt
+function Get-EnvCopyDecision([bool]$exampleExists, [bool]$userExists) {
+    if ($userExists) { return 'keep' }
+    if ($exampleExists) { return 'copy' }
+    return 'missing'
+}
+
+# Installierter json-config-editor über die Junction. Problem gesetzt = nicht startbar.
+# Unter 0.6.0 kann der Editor kein .env, das wäre ein JSON-Fehler statt Hilfe.
+function Get-ConfigEditorExe {
+    $exe = Join-Path $AppDir 'json-config-editor\JsonConfigEditor.exe'
+    if (-not (Test-Path $exe)) {
+        return [pscustomobject]@{ Exe = $exe; Version = $null; Problem = 'json-config-editor ist nicht installiert' }
+    }
+    $version = $null
+    try { $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion } catch { }
+    if ($version -and (Compare-Version $version '0.6.0') -lt 0) {
+        return [pscustomobject]@{ Exe = $exe; Version = $version
+            Problem = "json-config-editor $version kann noch kein .env (ab 0.6.0)" }
+    }
+    return [pscustomobject]@{ Exe = $exe; Version = $version; Problem = $null }
+}
+
+function Invoke-ConfigEditor([string]$path, [string]$targetDir, [bool]$askInstall) {
+    $resolved = Resolve-EnvConfigPath $path $targetDir
+    if ($resolved.Error) {
+        Show-SafeColorText $resolved.Error -Color Error
+        return $false
+    }
+    $decision = Get-EnvCopyDecision ([bool]$resolved.Example) (Test-Path $resolved.User)
+    if ($decision -eq 'copy') {
+        if ($DryRun) {
+            Write-Host "  [DryRun] würde $($resolved.Example) nach $($resolved.User) kopieren"
+        } else {
+            $userDir = Split-Path -Parent $resolved.User
+            if ($userDir -and -not (Test-Path $userDir)) { New-Item -ItemType Directory -Path $userDir -Force | Out-Null }
+            Copy-Item $resolved.Example $resolved.User
+            Show-SafeColorText "Angelegt aus Beispiel: $($resolved.User)" -Color Ok
+        }
+    }
+
+    $editor = Get-ConfigEditorExe
+    if ($editor.Problem -and $askInstall -and -not $DryRun) {
+        if (Read-YesNo "$($editor.Problem). Jetzt installieren/aktualisieren?") {
+            $row = @($script:MenuRows | Where-Object { $_.Name -eq 'json-config-editor' })
+            if ($row.Count -gt 0) {
+                [void](Invoke-Install $row $script:MenuState)
+                Update-MenuRows
+                $editor = Get-ConfigEditorExe
+            } else {
+                Show-SafeColorText 'json-config-editor steht nicht in der App-Liste (Online-Liste alt?).' -Color Error
+            }
+        }
+    }
+    $arguments = if ($resolved.Example) { "--base `"$($resolved.Example)`" --user `"$($resolved.User)`"" }
+                 else { "`"$($resolved.User)`"" }
+    if ($DryRun) {
+        Write-Host "  [DryRun] würde starten: $($editor.Exe) $arguments"
+        if ($editor.Problem) { Show-SafeColorText "  $($editor.Problem) - nächster Schritt: .\Setup-Apps.ps1 -Install json-config-editor" -Color Action }
+        return (-not $editor.Problem)
+    }
+    if ($editor.Problem) {
+        Show-SafeColorText "$($editor.Problem)." -Color Error
+        Show-SafeColorText 'Nächster Schritt: .\Setup-Apps.ps1 -Install json-config-editor' -Color Action
+        return $false
+    }
+    Start-Process $editor.Exe -ArgumentList $arguments
+    Show-SafeColorText "Editor gestartet: $($resolved.User)" -Color Ok
+    return $true
+}
+
+function Invoke-MenuConfigEditor {
+    Write-Host ''
+    Write-Host 'Pfad zur .env, zur .example.env/.env.example oder zum Ordner damit:'
+    $path = (Read-Host '  Pfad').Trim()
+    if (-not $path) { return }
+    Write-Host 'Zielordner für die echte .env, wenn sie woanders liegen soll (Enter = daneben):'
+    $target = (Read-Host '  Zielordner').Trim()
+    [void](Invoke-ConfigEditor $path $target $true)
+    Wait-Enter
+}
+
 # --- Menü, max. 7 Einträge je Ebene ------------------------------------------
 # Hauptmenü: [1] Updates, [2] Apps, [3] Software & Listen, [4] Status,
 # [5] Einstellungen, [6] Wartung, [q] Beenden.
@@ -2252,6 +2404,7 @@ function Show-SettingsMenu {
             $lnk
             (New-MenuItem '3' 'Versionen je App behalten: ' "$Keep" 'Nav' 'Text' 'Text')
             (New-MenuItem '4' 'Zielordner / Einrichtung ändern')
+            (New-MenuItem '5' 'Config bearbeiten (.env)' ' (json-config-editor)')
             (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
         )
         switch ($choice) {
@@ -2262,6 +2415,7 @@ function Show-SettingsMenu {
                 if ($k -match '^\d+$' -and [int]$k -ge 1) { $script:Keep = [int]$k }
             }
             '4' { Invoke-MenuConfigure }
+            '5' { Invoke-MenuConfigEditor }
             { $_ -in 'z', 'q', '' } { return }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
@@ -2381,6 +2535,12 @@ if ($AddGit) {
     try { [void](Add-GitFolder $AddGit $GitPath $GitName $GitBranch) }
     catch { Show-SafeColorText $_.Exception.Message -Color Error; exit 2 }
     if (-not ($Update -or $All -or $List)) { return }
+}
+
+# -Config: nur .env kopieren (falls nötig) und Editor starten, keine Liste laden
+if ($script:EnvConfigPath) {
+    if (Invoke-ConfigEditor $script:EnvConfigPath $script:EnvConfigDir $false) { return }
+    exit 1
 }
 
 $apps  = Import-AppList

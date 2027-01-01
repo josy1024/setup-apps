@@ -127,6 +127,8 @@
         <td><span class="chip">pre</span></td><td>josy1024/audiosynth</td></tr>
       <tr><td>OpenSCAD</td><td>OpenSCAD newest incl. RC (last stable is 2021.01)</td>
         <td><span class="chip">pre</span></td><td>openscad/openscad</td></tr>
+      <tr><td>json-config-editor</td><td>Config editor for appsettings.json and .env files (needs .NET 10 Desktop Runtime)</td>
+        <td><span class="chip">stable</span></td><td>josy1024/json-config-editor</td></tr>
     </tbody>
   </table>
 
@@ -144,6 +146,11 @@
   </div>
   <p>Creates a daily task that runs as you, without admin rights, and only updates
     what is already installed. setup-apps never runs as SYSTEM.</p>
+  <p>Edit a script config: <code>.\Setup-Apps.ps1 -Config C:\Tools\my-script\.env</code>
+    opens the <code>.env</code> in json-config-editor (menu <code>[5] Einstellungen &gt; [5]</code>).
+    A missing <code>.env</code> is first copied from <code>.example.env</code>/<code>.env.example</code>,
+    never overwritten; with <code>-ConfigDir &lt;folder&gt;</code> the real <code>.env</code> can live
+    in your config folder while the example stays in the repo. No list fetch, works offline.</p>
   <p>All parameters, the CSV format and how the version check works are in the
     <a href="https://github.com/josy1024/setup-apps#readme">README</a>.</p>
 

@@ -101,7 +101,8 @@ Max 7 entries per level, status table always on top:
                                             online list / setup
   [4] Status neu prüfen                     query versions again
   [5] Einstellungen >                       DryRun, Start menu shortcuts,
-                                            versions to keep, target folder
+                                            versions to keep, target folder,
+                                            [5] edit a .env config
   [6] Wartung >                             prune old versions, self-update,
                                             open target folder
   [q] Beenden
@@ -133,6 +134,8 @@ updates).
 | `-Add <github-link>` | Add software by pasting a GitHub link, pick the portable asset, entry goes to `apps.local.csv` |
 | `-AddList <link>` | Add a custom app list by weblink (CSV URL, `owner/repo` or github.com link), stored in the config |
 | `-AddGit <repo> -GitPath <path> [-GitBranch main] [-GitName name]` | Add a local git working copy (`GitFolders` in the config, menu `[3] > [5]`). Paths are stored in `$env:` form (e.g. `$env:APPDATA\PrusaSlicer3-dev\lua`) and resolved at runtime. Updated with menu `[1]`, `-Update` and the daily task: clone if missing, else `fetch` + `pull --ff-only`. Local changes or a diverged branch are warned about and skipped, never reset or forced |
+| `-Config <path>` | Edit a `.env` in json-config-editor: path to the `.env`, to `.example.env`/`.env.example`, or to the folder containing one. Missing `.env` is copied from the example file, never overwritten. No list fetch, works offline. Menu `[5] > [5]` |
+| `-ConfigDir <folder>` | With `-Config`: folder where the real `.env` lives or is created, when the example file is elsewhere (example in the repo, `.env` in your config). `$env:VAR`, `${VAR}` and `%VAR%` are expanded in both parameters |
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
 | `-Check` | Optimization check: program files present, junctions and Start menu shortcuts point to the current version; prompts before repairing (elevated: junctions auto, no shortcuts). Also runs on menu start and after installs/updates, and as Wartung `[4]` |
@@ -143,7 +146,8 @@ updates).
 Parameters win over `setup-apps.config.json`, which wins over the defaults.
 
 Exit codes for tasks: `0` = done or nothing to do, `1` = refused (SYSTEM, or elevated
-without `-AllowElevated`) or aborted, `2` = at least one app could not be checked or installed,
+without `-AllowElevated`), aborted, or `-Config` could not open the editor
+(example and `.env` both missing, editor missing or older than 0.6.0), `2` = at least one app could not be checked or installed,
 an unknown name after `-Install`, or `-SelfUpdate` failed.
 
 ```powershell
@@ -155,7 +159,21 @@ an unknown name after `-Install`, or `-SelfUpdate` failed.
 .\Setup-Apps.ps1 -Add https://github.com/owner/repo
 .\Setup-Apps.ps1 -AddList https://example.org/team-apps.csv
 .\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"
+.\Setup-Apps.ps1 -Config C:\Tools\my-script\.env
+.\Setup-Apps.ps1 -Config "$env:APPDATA\PrusaSlicer3-dev\lua\tools\.env.example" -ConfigDir "$env:APPDATA\prusaslicer-lua"
 ```
+
+Edit a script config: `-Config` starts the installed
+[json-config-editor](https://github.com/josy1024/json-config-editor) (a row in
+`apps.csv`, needs the .NET 10 Desktop Runtime) on the `.env`. If the `.env` is
+missing it is first copied from `.example.env`/`.env.example` — into the same
+folder, or into `-ConfigDir` when the example lives in the repo and the real
+config belongs elsewhere. An existing `.env` is never overwritten. The editor
+gets `--base <example> --user <.env>` when an example file is known, so defaults
+and descriptions come from the example and only the `.env` is written. If the
+editor is missing or older than 0.6.0 (no `.env` support yet), `-Config` says so
+and names `-Install json-config-editor` as the next step; in the menu it asks
+whether to install it now. `-DryRun` only shows the copy and the start.
 
 Unattended: switch on menu `[6] > [5]`, or once as your normal user:
 
