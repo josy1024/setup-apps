@@ -1842,7 +1842,7 @@ function Get-ExistingGitFolderInfo([string]$path, [string]$name) {
         return [pscustomobject]@{ Entry = $null; Problem = 'git ist nicht installiert oder nicht im PATH' }
     }
     $remote = Invoke-Git @('-C', $resolved, 'remote', 'get-url', 'origin')
-    $branch = Invoke-Git @('-C', $resolved, 'rev-parse', '--abbrev-ref', 'HEAD')
+    $branch = Invoke-Git @('-C', $resolved, 'symbolic-ref', '--short', 'HEAD')
     return Get-GitFolderEntryFromProbe $(if ($remote.Code -eq 0) { $remote.Text } else { $null }) $branch.Text $path $name
 }
 # Kandidaten fuer die Uebernahme: vorhandene Git-Ordner, die noch nicht
