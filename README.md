@@ -29,6 +29,11 @@ That downloads the package ZIP from the latest release, installs to
   (`3.0.0-alpha15 < 3.0.0-beta1 < 3.0.0-rc1 < 3.0.0`).
 - **Verified downloads:** SHA256 from GitHub is checked when the release provides it.
 - **Side by side:** every version gets its own folder, a junction always points to the current one.
+- **Two source types, one table:** portable apps from GitHub releases and local
+  git working copies (`GitFolders`) are checked and updated together. The status
+  check starts with `Prüfe X Apps und Y GitHub-Repos ...` so you see what is being checked.
+- **Config included:** menu `[2] Apps` installs, starts programs through the
+  junction and finds `.env` configs to edit in json-config-editor.
 
 The menu and messages are in German. Colors follow a semantic scheme
 (cyan navigation/hotkeys, yellow action needed, green current, red errors,
@@ -99,7 +104,8 @@ Max 7 entries per level, status table always on top:
                                             edit a .env config (suggestions)
   [3] Software & Listen >                   add software by GitHub link,
                                             custom web lists, apps.local.csv,
-                                            online list / setup
+                                            online list / setup,
+                                            [5] git folders (add / adopt)
   [4] Status neu prüfen                     query versions again
   [5] Einstellungen >                       DryRun, Start menu shortcuts,
                                             versions to keep, target folder,
@@ -109,10 +115,12 @@ Max 7 entries per level, status table always on top:
   [q] Beenden
 ```
 
-Submenus go back with `[z]` or Esc. The `Liste` column shows which list an app came from (`online`,
-`custom`, `lokal`). Status per app: `fehlt` (missing), `Update`, `aktuell`
-(current), `neuer` (installed is newer than the list's newest; left alone by
-updates).
+Submenus go back with `[z]` or Esc. Before the table, one line says what is
+being checked: `Prüfe X Apps und Y GitHub-Repos ...` with the real numbers.
+The `Liste` column shows where a row came from (`online`, `custom`, `lokal`,
+`git` for a git working copy). Status per row: `fehlt` (missing), `Update`,
+`aktuell` (current), `neuer` (installed is newer than the list's newest; left
+alone by updates), `FEHLER` when a check could not run.
 
 ## Parameters
 
@@ -135,6 +143,7 @@ updates).
 | `-Add <github-link>` | Add software by pasting a GitHub link, pick the portable asset, entry goes to `apps.local.csv` |
 | `-AddList <link>` | Add a custom app list by weblink (CSV URL, `owner/repo` or github.com link), stored in the config |
 | `-AddGit <repo> -GitPath <path> [-GitBranch main] [-GitName name]` | Add a local git working copy (`GitFolders` in the config, menu `[3] > [5]`). Paths are stored in `$env:` form (e.g. `$env:APPDATA\PrusaSlicer3-dev\lua`) and resolved at runtime. Updated with menu `[1]`, `-Update` and the daily task: clone if missing, else `fetch` + `pull --ff-only`. Local changes or a diverged branch are warned about and skipped, never reset or forced |
+| `-GitPath <path>` (alone) | Adopt an existing git working copy: repo (origin) and branch are read from the folder, nothing in it is changed. Menu `[3] > [5] > [u]` also proposes git folders found under the app folder and `%APPDATA%`. No remote or detached HEAD: clear message, enter it manually with `-AddGit` |
 | `-Config [<path>]` | Edit a `.env` in json-config-editor: path to the `.env`, to `.example.env`/`.env.example`, or to the folder containing one. Missing `.env` is copied from the example file, never overwritten. Without a path it searches the program folders (current version via junction, no old versions), your git folders, `%APPDATA%\<program>` and `setup-apps-Config` (max. 3 levels deep, no cache, no `.git`) and suggests what it finds with its state (`.env` present / example only / both); non-interactive it just lists the finds. No list fetch, works offline. Menu `[2] > [4]` or `[5] > [5]` |
 | `-ConfigDir <folder>` | With `-Config`: folder where the real `.env` lives or is created, when the example file is elsewhere (example in the repo, `.env` in your config). `$env:VAR`, `${VAR}` and `%VAR%` are expanded in both parameters |
 | `-AppDir <path>` | Target folder for this run |
@@ -277,15 +286,43 @@ the updater could not start at all (e.g. scripts blocked by policy).
 If the same update is applied twice, the updaters take turns and the later
 one only notes in the log that the version is already installed.
 
+## Robustness and self-healing
+
+What is already built in, so a bad day stays a message instead of a broken install:
+
+- **Last-good caches:** custom lists and GitHub API answers are cached
+  atomically; a failed fetch, an empty list or a rate limit falls back to the
+  last good copy, a corrupt cache is discarded and rebuilt.
+- **Transactional installs:** download, SHA256 check and extraction happen in
+  staging first, then the version folder is swapped in and the state written
+  last. A failed install leaves the previous version, junction and state alone.
+- **Config that heals:** config/state carry `"schema": 1`, a newer schema is
+  never overwritten blindly, and git-folder entries truncated by an old
+  JSON-depth bug are repaired back into objects on load instead of vanishing.
+- **Links repaired:** the optimization check (menu start, after installs,
+  `-Check`) verifies program file, junction and Start menu shortcut and
+  repairs them after asking; elevated runs repair junctions only.
+- **Self-update with a way back:** staged, SHA-checked, applied by a detached
+  updater under a lock, old files backed up and restored on failure, the
+  reason kept in `setup-apps-Cache\self-update.log` and shown at next start.
+- **Git folders are read-only until safe:** status uses `ls-remote` without
+  touching the working copy; updates are `pull --ff-only`, dirty or diverged
+  folders are skipped with a warning, never reset, forced or stashed.
+- **Tests that start the script:** besides unit tests, CI checks every script
+  parameter against internal variables (AST) and really starts
+  `Setup-Apps.ps1` with an existing config, in PowerShell 7 and 5.1.
+
 ## Architecture
 
 ![setup-apps architecture](docs/architecture.svg)
 
-One PowerShell script, layered inside: entry points (cursor menu, CLI,
-elevated task) over presentation (semantic colors), app lists with a robust
-last-good cache, and a core of status check, install engine, optimization
-check and staged self-update. Program, settings, cache and apps live in
-separate folders and are never mixed.
+One PowerShell script, layered inside: entry points (cursor menu with the
+Apps hub, CLI, daily task) over presentation (embedded RelaxedIT.ConsoleMenu,
+hash-checked in CI, nothing loaded at runtime), two source types (apps from
+CSV lists, git folders from the local config) and a core of status check,
+install/update engine, `.env` config search, optimization check and staged
+self-update. Program, settings, cache and apps/git folders live in separate
+folders and are never mixed.
 
 ## Tests
 
@@ -297,13 +334,18 @@ Needs [Pester 5](https://pester.dev) (`Install-Module Pester -Scope CurrentUser`
 
 CI ([.github/workflows/test.yml](.github/workflows/test.yml)) runs the same tests on
 GitHub on every push to `main` and every pull request: parse check plus Pester on
-`windows-latest`, once with PowerShell 7 (`pwsh`) and once with Windows PowerShell 5.1.
+`windows-latest`, once with PowerShell 7 (`pwsh`) and once with Windows PowerShell 5.1,
+plus a job that fails when the embedded ConsoleMenu copy no longer matches the
+RelaxedIT module. Test files cover version comparison, the embedded menu,
+`.env` search, git-folder config save/load and repair, parameter robustness
+(AST: no parameter may collide with an internal variable), a real script
+start with an existing config, and general robustness cases.
 
 ## Requirements
 
 - Windows 10/11, PowerShell 7 (`pwsh`) or Windows PowerShell 5.1
 - `tar.exe` and `curl.exe` (built into Windows 10 1803+)
-- `git` only if you clone or self-update inside a checkout; the package ZIP needs no git
+- `git` only for git folders, cloning, or self-update inside a checkout; the package ZIP needs no git
 
 ## License
 

@@ -61,8 +61,8 @@
 <main>
   <header>
     <h1><span class="mono">setup-apps</span></h1>
-    <p class="tagline">Install and update portable apps from GitHub releases,
-      no admin rights needed. Simple CSV list, text menu, PowerShell.</p>
+    <p class="tagline">Install and update portable apps from GitHub releases and
+      local git folders, no admin rights needed. Simple CSV list, text menu, PowerShell.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/josy1024/setup-apps">View on GitHub</a>
       <a class="btn" href="https://github.com/josy1024/setup-apps/blob/main/apps.csv">The app list (apps.csv)</a>
@@ -88,6 +88,15 @@
     <div class="card"><h3>Portable only</h3>
       <p><code>.zip</code>, <code>.7z</code>, <code>.tar.*</code> or a single portable <code>.exe</code>.
         Installers are not run on purpose.</p></div>
+    <div class="card"><h3>Git folders too</h3>
+      <p>Local git working copies sit in the same status table and update with
+        <code>pull --ff-only</code>. Dirty or diverged folders are skipped, never reset.</p></div>
+    <div class="card"><h3>Config included</h3>
+      <p>Menu <code>[2] Apps</code> installs, starts programs and finds
+        <code>.env</code> configs to edit, with the state of each find.</p></div>
+    <div class="card"><h3>Self-healing</h3>
+      <p>Last-good caches, transactional installs, junction/shortcut repair and a
+        self-update with backup and restore. A bad day stays a message.</p></div>
   </div>
 
   <h2>Quick start</h2>
@@ -146,7 +155,9 @@
   </div>
   <p>Creates a daily task that runs as you, without admin rights, and only updates
     what is already installed. setup-apps never runs as SYSTEM.</p>
-  <p>Start a program from menu <code>[2] Apps &gt; [3]</code> — the exe runs
+  <p>Every status check starts with one line —
+    <code>Prüfe X Apps und Y GitHub-Repos ...</code> — then one table for apps
+    and git folders. Start a program from menu <code>[2] Apps &gt; [3]</code> — the exe runs
     through the junction, so always the current version.</p>
   <p>Edit a script config: menu <code>[2] Apps &gt; [4]</code> (or
     <code>[5] Einstellungen &gt; [5]</code>, or <code>.\Setup-Apps.ps1 -Config</code>
@@ -159,7 +170,8 @@
     A missing <code>.env</code> is first copied from <code>.example.env</code>/<code>.env.example</code>,
     never overwritten; with <code>-ConfigDir &lt;folder&gt;</code> the real <code>.env</code> can live
     in your config folder while the example stays in the repo. No list fetch, works offline.</p>
-  <p>All parameters, the CSV format and how the version check works are in the
+  <p>All parameters, the CSV format, robustness/self-healing and the
+    architecture diagram are in the
     <a href="https://github.com/josy1024/setup-apps#readme">README</a>.</p>
 
   <h2>Add your own app</h2>
@@ -173,7 +185,9 @@
     stores the folder in your local config (path in <code>$env:</code> form, resolved at
     runtime) and updates it with <code>[1]</code> / <code>-Update</code>: clone if missing,
     else <code>pull --ff-only</code>. Local changes are never overwritten, dirty or
-    diverged folders are skipped with a warning.</p>
+    diverged folders are skipped with a warning. An existing checkout needs no
+    repo name: <code>.\Setup-Apps.ps1 -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"</code>
+    adopts it, reading remote and branch from the folder.</p>
   <p>By hand, one line in <code>apps.csv</code> (for everyone) or <code>apps.local.csv</code> (only this PC):</p>
   <div class="code">
     <pre>Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description
