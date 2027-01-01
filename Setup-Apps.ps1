@@ -41,10 +41,16 @@
   zur Laufzeit aufgelöst. Lokale Änderungen werden nie überschrieben:
   dirty oder divergiert = Warnung und überspringen, kein Reset/Force.
   Config bearbeiten: -Config <Pfad> öffnet eine .env im json-config-editor
-  (Menü [5] > [5]). Fehlt die .env, wird sie aus .example.env/.env.example
-  daneben kopiert, nie überschrieben. Mit -ConfigDir <Ordner> liegt die echte
-  .env woanders als die Beispiel-Datei (Beispiel im Repo, .env in der Config).
-  Läuft ohne Listen-Abruf, also schnell und offline.
+  (Menü [2] > [4] oder [5] > [5]). Fehlt die .env, wird sie aus
+  .example.env/.env.example daneben kopiert, nie überschrieben. Mit
+  -ConfigDir <Ordner> liegt die echte .env woanders als die Beispiel-Datei
+  (Beispiel im Repo, .env in der Config). -Config ohne Pfad sucht .env und
+  Beispiel-Dateien in den Programmordnern (aktuelle Version über Junction),
+  den Git-Ordnern, %APPDATA%\<Programm> und setup-apps-Config (max. 3 Ebenen
+  tief, keine alten Versionen, kein Cache, kein .git) und schlägt die Funde
+  mit Zustand vor. Läuft ohne Listen-Abruf, also schnell und offline.
+  Menü [2] Apps kann installierte Programme auch direkt starten ([2] > [3],
+  Exe über die Junction, also immer die aktuelle Version).
 
   Beim ersten Start im Menü fragt das Skript nach Online-Liste und Zielordner und
   speichert beides in %APPDATA%\setup-apps\setup-apps.config.json.
@@ -80,6 +86,7 @@
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
   .\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"  # Git-Ordner aufnehmen
+  .\Setup-Apps.ps1 -Config                              # .env-Dateien suchen und vorschlagen
   .\Setup-Apps.ps1 -Config C:\Tools\skript\.env       # .env im json-config-editor bearbeiten
   .\Setup-Apps.ps1 -Config "$env:APPDATA\PrusaSlicer3-dev\lua\tools\.env.example" -ConfigDir "$env:APPDATA\prusaslicer-lua"
 #>
@@ -111,7 +118,8 @@ param(
     [string]$GitPath,
     [string]$GitBranch = 'main',
     [string]$GitName,
-    [string]$Config,
+    [switch]$Config,
+    [Parameter(Position = 0)][string]$ConfigPath,
     [string]$ConfigDir,
     [switch]$Help,
     [Alias('AllowAdmin')][switch]$AllowElevated
@@ -127,11 +135,14 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.8.0'
+$script:Version = '1.9.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $Config -or $InstallTask -or $RemoveTask -or $Help)
 # -Config/-ConfigDir gleich sichern: $config und $ConfigDir heißen weiter unten
-# die eigenen Settings von setup-apps und würden die Parameter überschreiben
-$script:EnvConfigPath = $Config
+# die eigenen Settings von setup-apps und würden die Parameter überschreiben.
+# -Config ist ein Schalter, der Pfad kommt positional dahinter, damit
+# "-Config" ohne Pfad die Vorschlagsliste zeigen kann.
+$script:EnvConfigRequested = [bool]$Config
+$script:EnvConfigPath = $ConfigPath
 $script:EnvConfigDir  = $ConfigDir
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
@@ -324,7 +335,7 @@ function Show-Help {
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Install'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<Name,Name>'; Color = 'Error' }, @{ Text = '       # bestimmte Apps installieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-SelfUpdate'; Color = 'Action' }, @{ Text = '              # setup-apps selbst aktualisieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Check'; Color = 'Action' }, @{ Text = '                   # Optimierung pruefen'; Color = 'Muted' })
-        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Config'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<pfad>'; Color = 'Error' }, @{ Text = '          # .env bearbeiten (json-config-editor)'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Config'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '[<pfad>]'; Color = 'Error' }, @{ Text = '        # .env bearbeiten, ohne Pfad Vorschläge suchen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Help'; Color = 'Action' }, @{ Text = '                    # diese Hilfe'; Color = 'Muted' })
     )
     Show-SafeColorText -Text 'setup-apps - Portable Apps aus GitHub-Releases, ohne Adminrechte' -Color Nav
@@ -2271,14 +2282,213 @@ function Invoke-ConfigEditor([string]$path, [string]$targetDir, [bool]$askInstal
     return $true
 }
 
-function Invoke-MenuConfigEditor {
+# --- .env-Dateien finden und vorschlagen ------------------------------------
+# Gesucht wird in den Programmordnern (nur aktuelle Version über die Junction,
+# keine alten Versionsordner), den Git-Ordnern, %APPDATA%\<Programm> und
+# setup-apps-Config, max. 3 Ebenen tief, ohne Cache und ohne .git.
+function Get-EnvFindState([bool]$hasEnv, [bool]$hasExample) {
+    if ($hasEnv -and $hasExample) { return 'beides' }
+    if ($hasEnv) { return '.env vorhanden' }
+    if ($hasExample) { return 'nur Beispiel' }
+    return $null
+}
+
+function Test-EnvSearchSkip([string]$name) {
+    return ($name -in '.git', '.hg', '.svn', 'setup-apps-Cache')
+}
+
+# Ebenen unter dem Startordner: Startordner selbst = 0, daneben = 1, -1 = nicht darunter
+function Get-EnvRelativeDepth([string]$root, [string]$path) {
+    if (-not $root -or -not $path) { return -1 }
+    $r = $root.TrimEnd('\'); $p = $path.TrimEnd('\')
+    if ($p -ieq $r) { return 0 }
+    if (-not $p.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { return -1 }
+    return @(($p.Substring($r.Length + 1)) -split '\\' | Where-Object { $_ }).Count
+}
+
+function Test-EnvDepthOk([string]$root, [string]$path, [int]$max = 3) {
+    $d = Get-EnvRelativeDepth $root $path
+    return ($d -ge 0 -and $d -le $max)
+}
+
+# Funde aus mehreren Startordnern zusammenführen: gleicher Ordner = ein Eintrag,
+# .example.env gewinnt gegen .env.example, Pfad-Anzeige in $env:-Form.
+function Merge-EnvFinds($finds, $roots) {
+    $by = @{}; $order = New-Object Collections.ArrayList
+    foreach ($f in @($finds)) {
+        if (-not $f -or -not $f.Dir) { continue }
+        $k = $f.Dir.TrimEnd('\').ToLowerInvariant()
+        if ($by.ContainsKey($k)) {
+            $e = $by[$k]
+            $e.HasEnv = [bool]($e.HasEnv -or $f.HasEnv)
+            if ($f.Example -and (-not $e.Example -or (Split-Path $f.Example -Leaf) -eq '.example.env')) { $e.Example = $f.Example }
+            $e.HasExample = [bool]$e.Example
+        } else {
+            $e = [pscustomobject]@{ Name = $f.Name; Dir = $f.Dir; HasEnv = [bool]$f.HasEnv
+                HasExample = [bool]$f.HasExample; Example = $f.Example; State = $null; Display = $null }
+            $by[$k] = $e; [void]$order.Add($e)
+        }
+    }
+    foreach ($e in $order) {
+        $e.State = Get-EnvFindState $e.HasEnv $e.HasExample
+        $e.Display = ConvertTo-EnvPath $e.Dir $roots
+    }
+    return @($order | Sort-Object Name, Dir)
+}
+
+# Startordner der Suche. Git-Ordner zuerst, damit ihr Name bei Duplikaten gewinnt.
+function Get-EnvSearchRoots($appNames) {
+    $roots = New-Object Collections.ArrayList; $seen = @{}
+    $add = {
+        param($name, $dir)
+        if ($name -and $dir -and (Test-Path $dir -PathType Container)) {
+            $k = $dir.TrimEnd('\').ToLowerInvariant()
+            if (-not $seen.ContainsKey($k)) {
+                $seen[$k] = $true
+                [void]$roots.Add([pscustomobject]@{ Name = $name; Dir = $dir })
+            }
+        }
+    }
+    foreach ($g in @($script:GitFolders)) {
+        $name = if ($g.Name) { $g.Name } else { Get-GitFolderName $g.Repo }
+        try { & $add $name (Resolve-EnvPath $g.Path $null) }
+        catch { Show-SafeColorText "  Git-Ordner $name übersprungen: $($_.Exception.Message)" -Color Muted }
+    }
+    # Programm-Unterordner: nur Junctions (aktuelle Version), keine Versionsordner
+    $junctionNames = @()
+    foreach ($d in @(Get-ChildItem $AppDir -Directory -Force -ErrorAction SilentlyContinue)) {
+        if (-not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        if (Test-EnvSearchSkip $d.Name -or $d.Name -eq 'setup-apps-Config') { continue }
+        $junctionNames += $d.Name
+        & $add $d.Name $d.FullName
+    }
+    # Apps aus der Liste über ihre Junction (setup-apps selbst liegt flach daneben)
+    foreach ($name in @($appNames)) { & $add $name (Join-Path $AppDir $name) }
+    # %APPDATA%\<Programm> für alles, was oben schon einen Namen hat
+    if ($env:APPDATA) {
+        $names = @(@($appNames) + $junctionNames + @($roots | ForEach-Object { $_.Name }) | Select-Object -Unique)
+        foreach ($name in $names) { & $add $name (Join-Path $env:APPDATA $name) }
+    }
+    & $add 'setup-apps-Config' $SharedConfigDir
+    return @($roots)
+}
+
+function Find-EnvConfigsIn([string]$name, [string]$root, [string]$dir) {
+    $out = @()
+    $hasEnv = Test-Path (Join-Path $dir '.env') -PathType Leaf
+    $example = Get-EnvExampleIn $dir
+    if ($hasEnv -or $example) {
+        $out += [pscustomobject]@{ Name = $name; Dir = $dir; HasEnv = [bool]$hasEnv
+            HasExample = [bool]$example; Example = $example; State = $null; Display = $null }
+    }
+    if (-not (Test-EnvDepthOk $root $dir 2)) { return $out }
+    foreach ($sub in @(Get-ChildItem $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+        if (Test-EnvSearchSkip $sub.Name) { continue }
+        # verschachtelte Junctions nicht verfolgen: keine Schleifen, keine Alt-Versionen
+        if ($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $out += @(Find-EnvConfigsIn $name $root $sub.FullName)
+    }
+    return $out
+}
+
+function Get-EnvConfigFinds($appNames) {
+    $finds = @()
+    foreach ($r in @(Get-EnvSearchRoots $appNames)) {
+        $finds += @(Find-EnvConfigsIn $r.Name $r.Dir $r.Dir)
+    }
+    return @(Merge-EnvFinds $finds $null)
+}
+
+function Write-EnvConfigFinds($finds) {
+    foreach ($f in @($finds)) {
+        Show-SafeColorText -Segments @(
+            @{ Text = "  $($f.Name)"; Color = 'Text' }
+            @{ Text = "  ($($f.State))  "; Color = 'Action' }
+            @{ Text = $f.Display; Color = 'Muted' }
+        )
+    }
+}
+
+# Vorschlagsliste zur Auswahl, [m] = Pfad von Hand. Eine Implementierung für
+# Menü [2] > [4], Einstellungen [5] > [5] und -Config ohne Pfad.
+function Show-EnvConfigList([bool]$askInstall, [bool]$wait, [string]$targetDir) {
+    $appNames = if ($script:MenuApps) { @($script:MenuApps | ForEach-Object { $_.Name }) } else { @() }
+    $finds = @(Get-EnvConfigFinds $appNames)
+    Clear-Screen
+    Show-SafeColorText 'Config bearbeiten (.env) - gefunden:' -Color Nav
     Write-Host ''
-    Write-Host 'Pfad zur .env, zur .example.env/.env.example oder zum Ordner damit:'
-    $path = (Read-Host '  Pfad').Trim()
-    if (-not $path) { return }
-    Write-Host 'Zielordner für die echte .env, wenn sie woanders liegen soll (Enter = daneben):'
-    $target = (Read-Host '  Zielordner').Trim()
-    [void](Invoke-ConfigEditor $path $target $true)
+    if ($finds.Count -eq 0) {
+        Show-SafeColorText '  (nichts gefunden in Programmordnern, Git-Ordnern, %APPDATA% und setup-apps-Config)' -Color Muted
+        Write-Host ''
+    }
+    $items = @()
+    for ($i = 0; $i -lt $finds.Count; $i++) {
+        $f = $finds[$i]
+        $items += New-MenuItem "$($i + 1)" "$($f.Name) ($($f.State))" "  $($f.Display)"
+    }
+    $items += New-MenuItem 'm' 'Pfad manuell eingeben'
+    $items += New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
+    $choice = Invoke-CursorMenu 'ConfigListe' $items
+    $result = $true
+    if ($choice -in 'z', 'q', '') {
+        # zurück ist kein Fehler
+    } elseif ($choice -eq 'm') {
+        Write-Host ''
+        Write-Host 'Pfad zur .env, zur .example.env/.env.example oder zum Ordner damit:'
+        $path = (Read-Host '  Pfad').Trim()
+        if ($path) {
+            $target = $targetDir
+            if (-not $target) {
+                Write-Host 'Zielordner für die echte .env, wenn sie woanders liegen soll (Enter = daneben):'
+                $target = (Read-Host '  Zielordner').Trim()
+            }
+            $result = Invoke-ConfigEditor $path $target $askInstall
+        }
+    } else {
+        $f = $finds[[int]$choice - 1]
+        $path = if ($f.Example) { $f.Example } else { Join-Path $f.Dir '.env' }
+        $result = Invoke-ConfigEditor $path $targetDir $askInstall
+    }
+    if ($wait) { Wait-Enter }
+    return $result
+}
+
+function Invoke-MenuConfigEditor {
+    [void](Show-EnvConfigList $true $true '')
+}
+
+# Installiertes Programm starten, Exe über die Junction (aktuelle Version)
+function Show-StartProgramMenu {
+    $rows = @($script:MenuRows | Where-Object { $_.Installiert -and $_.App.Type -ne 'git' -and -not (Test-SelfApp $_.App) })
+    Clear-Screen
+    Show-SafeColorText 'Programm starten:' -Color Nav
+    Write-Host ''
+    if ($rows.Count -eq 0) {
+        Show-SafeColorText '  (noch nichts installiert)' -Color Muted
+        Wait-Enter
+        return
+    }
+    $items = @()
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $items += New-MenuItem "$($i + 1)" $rows[$i].Name "  ($($rows[$i].Installiert))"
+    }
+    $items += New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted'
+    $choice = Invoke-CursorMenu 'Starten' $items
+    if ($choice -in 'z', 'q', '') { return }
+    $row = $rows[[int]$choice - 1]
+    $base = Join-Path $AppDir $row.Name
+    $exe = Find-AppExe $row.App $base
+    if (-not $exe) {
+        Show-SafeColorText "$($row.Name): Programmdatei '$($row.App.Exe)' nicht gefunden in $base - Installation nötig ([2] > [1])." -Color Error
+        Wait-Enter
+        return
+    }
+    if ($script:DryRun) {
+        Write-Host "  [DryRun] würde starten: $exe"
+    } else {
+        Start-Process $exe -WorkingDirectory $base
+        Show-SafeColorText "Gestartet: $($row.Name) ($exe)" -Color Ok
+    }
     Wait-Enter
 }
 
@@ -2352,10 +2562,12 @@ function Invoke-MenuConfigure {
 
 function Show-AppsMenu {
     while (-not $script:MenuExit) {
-        Write-MenuHeader 'Apps installieren'
+        Write-MenuHeader 'Apps'
         $choice = Invoke-CursorMenu 'Apps' @(
             (New-MenuItem '1' 'Apps auswählen und installieren')
             (New-MenuItem '2' 'Alle installieren / neu verknüpfen')
+            (New-MenuItem '3' 'Programm starten')
+            (New-MenuItem '4' 'Config bearbeiten (.env)' ' (Vorschläge)')
             (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
         )
         switch ($choice) {
@@ -2365,6 +2577,8 @@ function Show-AppsMenu {
                     Invoke-MenuInstall $script:MenuRows
                 }
             }
+            '3' { Show-StartProgramMenu }
+            '4' { Invoke-MenuConfigEditor }
             { $_ -in 'z', 'q', '' } { return }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
@@ -2404,7 +2618,7 @@ function Show-SettingsMenu {
             $lnk
             (New-MenuItem '3' 'Versionen je App behalten: ' "$Keep" 'Nav' 'Text' 'Text')
             (New-MenuItem '4' 'Zielordner / Einrichtung ändern')
-            (New-MenuItem '5' 'Config bearbeiten (.env)' ' (json-config-editor)')
+            (New-MenuItem '5' 'Config bearbeiten (.env)' ' (Vorschläge, wie [2] > [4])')
             (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
         )
         switch ($choice) {
@@ -2485,7 +2699,7 @@ function Show-Menu($apps, $state) {
                else { New-MenuItem '1' 'Updates + fehlende installieren' " ($nUpd)" 'Muted' 'Muted' 'Muted' }
         $choice = Invoke-CursorMenu 'Haupt' @(
             $upd
-            (New-MenuItem '2' 'Apps installieren' ' >')
+            (New-MenuItem '2' 'Apps' ' >')
             (New-MenuItem '3' 'Software & Listen' ' >')
             (New-MenuItem '4' 'Status neu prüfen')
             (New-MenuItem '5' 'Einstellungen' ' >')
@@ -2537,9 +2751,29 @@ if ($AddGit) {
     if (-not ($Update -or $All -or $List)) { return }
 }
 
-# -Config: nur .env kopieren (falls nötig) und Editor starten, keine Liste laden
-if ($script:EnvConfigPath) {
-    if (Invoke-ConfigEditor $script:EnvConfigPath $script:EnvConfigDir $false) { return }
+# -Config: nur .env kopieren (falls nötig) und Editor starten, keine Liste laden.
+# Ohne Pfad: .env-Dateien suchen und vorschlagen, nicht-interaktiv nur auflisten.
+if ($script:EnvConfigPath -and -not $script:EnvConfigRequested) {
+    Show-SafeColorText "Pfad ohne -Config: $($script:EnvConfigPath) (gemeint war wohl -Config $($script:EnvConfigPath))" -Color Error
+    exit 1
+}
+if ($script:EnvConfigRequested) {
+    if ($script:EnvConfigPath) {
+        if (Invoke-ConfigEditor $script:EnvConfigPath $script:EnvConfigDir $false) { return }
+        exit 1
+    }
+    if ($script:InputRedirected) {
+        $finds = @(Get-EnvConfigFinds @())
+        if ($finds.Count -eq 0) {
+            Show-SafeColorText 'Keine .env oder Beispiel-Datei gefunden (Programmordner, Git-Ordner, %APPDATA%, setup-apps-Config).' -Color Error
+            Show-SafeColorText 'Mit Pfad geht es direkt: .\Setup-Apps.ps1 -Config <pfad>' -Color Action
+            exit 1
+        }
+        Show-SafeColorText 'Config-Dateien (.env) gefunden:' -Color Nav
+        Write-EnvConfigFinds $finds
+        return
+    }
+    if (Show-EnvConfigList $false $false $script:EnvConfigDir) { return }
     exit 1
 }
 

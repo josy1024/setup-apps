@@ -128,4 +128,109 @@ Describe 'Config bearbeiten (.env)' {
             Join-Path $script:Cfg '.env' | Should -Not -Exist
         }
     }
+    Describe 'Get-EnvFindState' {
+        It 'Zustand aus .env und Beispiel' {
+            Get-EnvFindState $true $true | Should -Be 'beides'
+            Get-EnvFindState $true $false | Should -Be '.env vorhanden'
+            Get-EnvFindState $false $true | Should -Be 'nur Beispiel'
+            Get-EnvFindState $false $false | Should -BeNullOrEmpty
+        }
+    }
+
+    Describe 'Merge-EnvFinds' {
+        It 'gleicher Ordner wird ein Eintrag, .example.env gewinnt, Anzeige in $env:-Form' {
+            $roots = @{ APPDATA = 'C:\Users\AdmJosy\AppData\Roaming' }
+            $dir = 'C:\Users\AdmJosy\AppData\Roaming\PrusaSlicer3-dev\lua\tools'
+            $finds = @(
+                [pscustomobject]@{ Name = 'prusaslicer-lua'; Dir = $dir; HasEnv = $false; HasExample = $true; Example = "$dir\.env.example" }
+                [pscustomobject]@{ Name = 'PrusaSlicer3-dev'; Dir = $dir.ToLower(); HasEnv = $true; HasExample = $true; Example = "$dir\.example.env" }
+            )
+            $merged = @(Merge-EnvFinds $finds $roots)
+            $merged.Count | Should -Be 1
+            $merged[0].Name | Should -Be 'prusaslicer-lua'
+            $merged[0].State | Should -Be 'beides'
+            $merged[0].Example | Should -Match '\.example\.env$'
+            $merged[0].Display | Should -Be '$env:APPDATA\PrusaSlicer3-dev\lua\tools'
+        }
+
+        It 'verschiedene Ordner bleiben getrennt und sortiert' {
+            $finds = @(
+                [pscustomobject]@{ Name = 'zeta'; Dir = 'D:\zeta'; HasEnv = $true; HasExample = $false; Example = $null }
+                [pscustomobject]@{ Name = 'alpha'; Dir = 'D:\alpha'; HasEnv = $false; HasExample = $true; Example = 'D:\alpha\.env.example' }
+            )
+            $merged = @(Merge-EnvFinds $finds @{})
+            $merged.Count | Should -Be 2
+            $merged[0].Name | Should -Be 'alpha'
+            $merged[0].State | Should -Be 'nur Beispiel'
+            $merged[1].State | Should -Be '.env vorhanden'
+            $merged[1].Display | Should -Be 'D:\zeta'
+        }
+    }
+
+    Describe 'Env-Suche Tiefe und Ausschluss' {
+        It 'Tiefe relativ zum Startordner, max. 3 Ebenen' {
+            Get-EnvRelativeDepth 'C:\app\Prog' 'C:\app\Prog' | Should -Be 0
+            Get-EnvRelativeDepth 'C:\app\Prog' 'C:\app\Prog\tools' | Should -Be 1
+            Get-EnvRelativeDepth 'C:\app\Prog' 'C:\app\Prog\a\b\c' | Should -Be 3
+            Get-EnvRelativeDepth 'C:\app\Prog' 'C:\app\Anderes' | Should -Be -1
+            Test-EnvDepthOk 'C:\app\Prog' 'C:\app\Prog\a\b\c' | Should -Be $true
+            Test-EnvDepthOk 'C:\app\Prog' 'C:\app\Prog\a\b\c\d' | Should -Be $false
+        }
+
+        It '.git und Cache werden nicht durchsucht' {
+            Test-EnvSearchSkip '.git' | Should -Be $true
+            Test-EnvSearchSkip 'setup-apps-Cache' | Should -Be $true
+            Test-EnvSearchSkip 'tools' | Should -Be $false
+        }
+    }
+
+    Describe 'Get-EnvConfigFinds' {
+        It 'findet Git-Ordner, Junction, APPDATA und setup-apps-Config, aber keine Alt-Version, Cache, .git oder zu tief' {
+            $oldAppData = $env:APPDATA
+            try {
+                # Programm: aktuelle Version ueber Junction, alte Version daneben
+                $cur = Join-Path $AppDir 'Prog-2.0'
+                $old = Join-Path $AppDir 'Prog-1.0'
+                New-Item -ItemType Directory -Path (Join-Path $cur 'tools'), (Join-Path $old 'tools') -Force | Out-Null
+                Set-Content (Join-Path $cur 'tools\.env.example') 'A=1'
+                Set-Content (Join-Path $old 'tools\.env') 'A=alt'
+                New-Item -ItemType Junction -Path (Join-Path $AppDir 'Prog') -Target $cur | Out-Null
+                # Cache und .git und zu tief: duerfen nicht auftauchen
+                $cache = Join-Path $AppDir 'setup-apps-Cache\lists'
+                New-Item -ItemType Directory -Path $cache -Force | Out-Null
+                Set-Content (Join-Path $cache '.env') 'A=cache'
+                $deep = Join-Path $cur 'a\b\c\d'
+                New-Item -ItemType Directory -Path $deep -Force | Out-Null
+                Set-Content (Join-Path $deep '.env') 'A=tief'
+                # Git-Ordner mit Beispiel in tools, .git daneben
+                $repo = Join-Path $script:Root 'lua'
+                New-Item -ItemType Directory -Path (Join-Path $repo 'tools'), (Join-Path $repo '.git') -Force | Out-Null
+                Set-Content (Join-Path $repo 'tools\.example.env') 'A=1'
+                Set-Content (Join-Path $repo '.git\.env') 'A=git'
+                $script:GitFolders = @([pscustomobject]@{ Name = 'prusaslicer-lua'; Repo = 'josy1024/prusaslicer-lua'; Path = $repo; Branch = 'main' })
+                # %APPDATA%\<Programm> und setup-apps-Config
+                $env:APPDATA = Join-Path $script:Root 'appdata'
+                New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'Prog') -Force | Out-Null
+                Set-Content (Join-Path $env:APPDATA 'Prog\.env') 'A=1'
+                $SharedConfigDir = Join-Path $AppDir 'setup-apps-Config'
+                New-Item -ItemType Directory -Path $SharedConfigDir -Force | Out-Null
+                Set-Content (Join-Path $SharedConfigDir '.env') 'A=1'
+                Set-Content (Join-Path $SharedConfigDir '.env.example') 'A=1'
+
+                $finds = @(Get-EnvConfigFinds @('Prog'))
+                $byName = @{}
+                foreach ($f in $finds) { $byName["$($f.Name)|$($f.State)"] = $f }
+                $byName.ContainsKey('prusaslicer-lua|nur Beispiel') | Should -Be $true
+                $byName.ContainsKey('Prog|nur Beispiel') | Should -Be $true
+                $byName.ContainsKey('Prog|.env vorhanden') | Should -Be $true
+                $byName.ContainsKey('setup-apps-Config|beides') | Should -Be $true
+                # genau diese vier: keine Alt-Version, kein Cache, kein .git, nichts zu tiefes
+                $finds.Count | Should -Be 4
+                ($finds | ForEach-Object { $_.Dir }) -join ' ' | Should -Not -Match 'Prog-1\.0|setup-apps-Cache|\.git|\\a\\b\\c\\d'
+            } finally {
+                $env:APPDATA = $oldAppData
+                $script:GitFolders = @()
+            }
+        }
+    }
 }

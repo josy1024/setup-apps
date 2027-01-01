@@ -95,7 +95,8 @@ Max 7 entries per level, status table always on top:
 
 ```
   [1] Updates + fehlende installieren (n)   install missing and outdated apps
-  [2] Apps installieren >                   select apps / install all
+  [2] Apps >                                install, start a program,
+                                            edit a .env config (suggestions)
   [3] Software & Listen >                   add software by GitHub link,
                                             custom web lists, apps.local.csv,
                                             online list / setup
@@ -134,7 +135,7 @@ updates).
 | `-Add <github-link>` | Add software by pasting a GitHub link, pick the portable asset, entry goes to `apps.local.csv` |
 | `-AddList <link>` | Add a custom app list by weblink (CSV URL, `owner/repo` or github.com link), stored in the config |
 | `-AddGit <repo> -GitPath <path> [-GitBranch main] [-GitName name]` | Add a local git working copy (`GitFolders` in the config, menu `[3] > [5]`). Paths are stored in `$env:` form (e.g. `$env:APPDATA\PrusaSlicer3-dev\lua`) and resolved at runtime. Updated with menu `[1]`, `-Update` and the daily task: clone if missing, else `fetch` + `pull --ff-only`. Local changes or a diverged branch are warned about and skipped, never reset or forced |
-| `-Config <path>` | Edit a `.env` in json-config-editor: path to the `.env`, to `.example.env`/`.env.example`, or to the folder containing one. Missing `.env` is copied from the example file, never overwritten. No list fetch, works offline. Menu `[5] > [5]` |
+| `-Config [<path>]` | Edit a `.env` in json-config-editor: path to the `.env`, to `.example.env`/`.env.example`, or to the folder containing one. Missing `.env` is copied from the example file, never overwritten. Without a path it searches the program folders (current version via junction, no old versions), your git folders, `%APPDATA%\<program>` and `setup-apps-Config` (max. 3 levels deep, no cache, no `.git`) and suggests what it finds with its state (`.env` present / example only / both); non-interactive it just lists the finds. No list fetch, works offline. Menu `[2] > [4]` or `[5] > [5]` |
 | `-ConfigDir <folder>` | With `-Config`: folder where the real `.env` lives or is created, when the example file is elsewhere (example in the repo, `.env` in your config). `$env:VAR`, `${VAR}` and `%VAR%` are expanded in both parameters |
 | `-AppDir <path>` | Target folder for this run |
 | `-Configure` | Run the setup questions again |
@@ -159,11 +160,21 @@ an unknown name after `-Install`, or `-SelfUpdate` failed.
 .\Setup-Apps.ps1 -Add https://github.com/owner/repo
 .\Setup-Apps.ps1 -AddList https://example.org/team-apps.csv
 .\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"
+.\Setup-Apps.ps1 -Config
 .\Setup-Apps.ps1 -Config C:\Tools\my-script\.env
 .\Setup-Apps.ps1 -Config "$env:APPDATA\PrusaSlicer3-dev\lua\tools\.env.example" -ConfigDir "$env:APPDATA\prusaslicer-lua"
 ```
 
-Edit a script config: `-Config` starts the installed
+Start a program: menu `[2] Apps > [3]` lists the installed apps and starts
+the exe through the junction, so always the current version. A missing exe is
+reported plainly instead of failing.
+
+Edit a script config: menu `[2] Apps > [4]` (or `[5] > [5]`, or `-Config`
+without a path) searches for `.env`, `.example.env` and `.env.example` in the
+program folders (current version via junction only), your git folders,
+`%APPDATA%\<program>` and `setup-apps-Config`, at most 3 levels deep and
+skipping cache and `.git`, then suggests the finds with their state. Picking
+one, or giving `-Config <path>`, starts the installed
 [json-config-editor](https://github.com/josy1024/json-config-editor) (a row in
 `apps.csv`, needs the .NET 10 Desktop Runtime) on the `.env`. If the `.env` is
 missing it is first copied from `.example.env`/`.env.example` — into the same

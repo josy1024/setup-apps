@@ -146,8 +146,16 @@
   </div>
   <p>Creates a daily task that runs as you, without admin rights, and only updates
     what is already installed. setup-apps never runs as SYSTEM.</p>
-  <p>Edit a script config: <code>.\Setup-Apps.ps1 -Config C:\Tools\my-script\.env</code>
-    opens the <code>.env</code> in json-config-editor (menu <code>[5] Einstellungen &gt; [5]</code>).
+  <p>Start a program from menu <code>[2] Apps &gt; [3]</code> — the exe runs
+    through the junction, so always the current version.</p>
+  <p>Edit a script config: menu <code>[2] Apps &gt; [4]</code> (or
+    <code>[5] Einstellungen &gt; [5]</code>, or <code>.\Setup-Apps.ps1 -Config</code>
+    without a path) searches the program folders (current version via junction),
+    your git folders, <code>%APPDATA%\&lt;program&gt;</code> and
+    <code>setup-apps-Config</code> for <code>.env</code> and example files and
+    suggests what it finds with its state. With a path,
+    <code>.\Setup-Apps.ps1 -Config C:\Tools\my-script\.env</code>
+    opens the <code>.env</code> in json-config-editor directly.
     A missing <code>.env</code> is first copied from <code>.example.env</code>/<code>.env.example</code>,
     never overwritten; with <code>-ConfigDir &lt;folder&gt;</code> the real <code>.env</code> can live
     in your config folder while the example stays in the repo. No list fetch, works offline.</p>
