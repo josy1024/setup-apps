@@ -22,7 +22,7 @@ BeforeAll {
         listurl = 'String, Fallback Parameter > Config > Standard'
     }
     # Bekannte Funktions-lokale Schatten (eigener Scope, sicher, aber sichtbar):
-    $script:AllowFunctionLocal = @('log', 'repo', 'all', 'add')
+    $script:AllowFunctionLocal = @('log', 'repo', 'all', 'add', 'appdir', 'branch')
 
     function Get-Assignments($ast, [bool]$inFunction) {
         $found = @()
@@ -85,7 +85,7 @@ Describe 'ParameterRobustness Smoke-Start' {
             $env:SETUP_APPS_CONFIG_DIR = $cfgDir
             try {
                 $exe = (Get-Process -Id $PID).Path
-                $out = & $exe -NoProfile -File $script:ScriptPath -Prune -DryRun -LocalOnly 2>&1 | Out-String
+                $out = & $exe -NoProfile -File $script:ScriptPath -Prune -DryRun -LocalOnly -AllowElevated 2>&1 | Out-String
                 $code = $LASTEXITCODE
             } finally { $env:SETUP_APPS_CONFIG_DIR = $old }
             $out | Should -Not -Match 'SwitchParameter'

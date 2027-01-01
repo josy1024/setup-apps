@@ -54,7 +54,7 @@ Describe 'ScriptStart mit vorhandener Config' {
             try {
                 $exe = (Get-Process -Id $PID).Path
                 # -AddGit ohne -GitPath: bricht erst nach dem Config-Lesen mit klarer Meldung ab
-                $out = & $exe -NoProfile -File $script:ScriptPath -AddGit 'josy1024/prusaslicer-lua' -LocalOnly 2>&1 | Out-String
+                $out = & $exe -NoProfile -File $script:ScriptPath -AddGit 'josy1024/prusaslicer-lua' -LocalOnly -AllowElevated 2>&1 | Out-String
                 $code = $LASTEXITCODE
             } finally { $env:SETUP_APPS_CONFIG_DIR = $old }
             $out | Should -Not -Match 'SwitchParameter'
