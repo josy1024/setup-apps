@@ -34,6 +34,13 @@
   Neue Software kommt per Menü [3] > [1] oder -Add <github-Link> dazu: Link einfügen,
   portables Release-Asset auswählen, der Eintrag landet in apps.local.csv.
 
+  Git-Ordner (GitFolders in setup-apps.config.json, Menü [3] > [5] oder
+  -AddGit <Repo> -GitPath <Pfad>): lokale Arbeitskopien, die bei [1]/-Update
+  mit aktualisiert werden (klonen oder pull --ff-only). Pfade werden in
+  $env:-Form gespeichert, z. B. $env:APPDATA\PrusaSlicer3-dev\lua, und erst
+  zur Laufzeit aufgelöst. Lokale Änderungen werden nie überschrieben:
+  dirty oder divergiert = Warnung und überspringen, kein Reset/Force.
+
   Beim ersten Start im Menü fragt das Skript nach Online-Liste und Zielordner und
   speichert beides in %APPDATA%\setup-apps\setup-apps.config.json.
 
@@ -67,6 +74,7 @@
   .\Setup-Apps.ps1 -InstallTask             # täglich automatisch aktualisieren (-RemoveTask = aus)
   .\Setup-Apps.ps1 -Add https://github.com/owner/repo   # Software per Link aufnehmen
   .\Setup-Apps.ps1 -AddList https://example.org/apps.csv  # eigene Webliste aufnehmen
+  .\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"  # Git-Ordner aufnehmen
 #>
 [CmdletBinding()]
 param(
@@ -92,6 +100,10 @@ param(
     [switch]$Check,
     [string]$Add,
     [string]$AddList,
+    [string]$AddGit,
+    [string]$GitPath,
+    [string]$GitBranch = 'main',
+    [string]$GitName,
     [switch]$Help,
     [Alias('AllowAdmin')][switch]$AllowElevated
 )
@@ -106,8 +118,8 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.6.8'
-$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $InstallTask -or $RemoveTask -or $Help)
+$script:Version = '1.7.0'
+$Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $InstallTask -or $RemoveTask -or $Help)
 
 # === BEGIN embedded RelaxedIT.ConsoleMenu (source: josy1024/RelaxedIT src/RelaxedIT.ConsoleMenu) - do not edit here, run tools/Sync-ConsoleMenu.ps1 ===
 # embedded-sha256: 5e273b9b44f3a998f6a34e54897ed0b01935bc9c8f9f9777ee1ced67742a93ba
@@ -295,6 +307,7 @@ function Show-Help {
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-InstallTask'; Color = 'Action' }, @{ Text = '             # täglich automatisch aktualisieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Add'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<github-link>'; Color = 'Error' }, @{ Text = '       # Software per Link aufnehmen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-AddList'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<weblink>'; Color = 'Error' }, @{ Text = '       # eigene Webliste aufnehmen'; Color = 'Muted' })
+        @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-AddGit'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<repo> -GitPath <pfad>'; Color = 'Error' }, @{ Text = '  # Git-Ordner aufnehmen'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Install'; Color = 'Action' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '<Name,Name>'; Color = 'Error' }, @{ Text = '       # bestimmte Apps installieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-SelfUpdate'; Color = 'Action' }, @{ Text = '              # setup-apps selbst aktualisieren'; Color = 'Muted' })
         @(@{ Text = '.\Setup-Apps.ps1'; Color = 'Nav' }, @{ Text = ' '; Color = 'Text' }, @{ Text = '-Check'; Color = 'Action' }, @{ Text = '                   # Optimierung pruefen'; Color = 'Muted' })
@@ -424,14 +437,17 @@ function Read-Config {
     return $null
 }
 
-function Save-Config([string]$appDir, [string]$listUrl, $customLists) {
+function Save-Config([string]$appDir, [string]$listUrl, $customLists, $gitFolders) {
+    $old = Read-Config
     if ($null -eq $customLists) {
-        $old = Read-Config
         $customLists = if ($old -and $old.PSObject.Properties['CustomLists']) { @($old.CustomLists) } else { @() }
+    }
+    if ($null -eq $gitFolders) {
+        $gitFolders = if ($old -and $old.PSObject.Properties['GitFolders']) { @($old.GitFolders) } else { @() }
     }
     if ($script:ConfigSchemaTooNew) { Write-Warning "Konfiguration nicht gespeichert (Schema zu neu): $ConfigFile"; return }
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
-    [pscustomobject]@{ schema = $script:SchemaVersion; AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists) } |
+    [pscustomobject]@{ schema = $script:SchemaVersion; AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists); GitFolders = @($gitFolders) } |
         ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
     Show-SafeColorText "Gespeichert: $ConfigFile" -Color Muted
 }
@@ -486,6 +502,10 @@ if ($LocalOnly) { $ListUrl = '' }
 $script:CustomLists = @()
 if ($config -and $config.PSObject.Properties['CustomLists']) {
     $script:CustomLists = @($config.CustomLists | Where-Object { $_ })
+}
+$script:GitFolders = @()
+if ($config -and $config.PSObject.Properties['GitFolders']) {
+    $script:GitFolders = @($config.GitFolders | Where-Object { $_ -and $_.Repo -and $_.Path })
 }
 $script:CustomListInfo = @()
 $script:CustomRunCache = @{}
@@ -1578,6 +1598,207 @@ function Invoke-Optimization($apps, $state, [bool]$ask) {
 }
 
 # --- Status ------------------------------------------------------------------
+
+# --- Git-Ordner: lokale Arbeitskopien automatisch aktualisieren -------------
+# Reine Funktionen (Tests): Pfade $env:-Form, Repo-Normalisierung, Status.
+function Resolve-EnvPath([string]$path, $envMap) {
+    if (-not $path) { return $null }
+    $get = {
+        param($n)
+        if ($envMap -and $envMap.ContainsKey($n)) { return $envMap[$n] }
+        return [Environment]::GetEnvironmentVariable($n)
+    }
+    $missing = $null
+    $out = [regex]::Replace($path, '\$env:([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%', {
+        param($m)
+        $n = if ($m.Groups[1].Value) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        $v = & $get $n
+        if (-not $v) { $script:EnvPathMissing = $n; return $m.Value }
+        return $v
+    })
+    if ($script:EnvPathMissing) { $missing = $script:EnvPathMissing; $script:EnvPathMissing = $null; throw "Umgebungsvariable $missing ist nicht gesetzt (Pfad: $path)" }
+    return $out
+}
+function ConvertTo-EnvPath([string]$path, $roots) {
+    if (-not $path) { return $path }
+    if ($path -match '^\$env:' -or $path -match '^%[A-Za-z_]+%') { return $path }
+    if (-not $roots) {
+        $roots = @{}
+        foreach ($n in 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'OneDrive') {
+            $v = [Environment]::GetEnvironmentVariable($n)
+            if ($v) { $roots[$n] = $v }
+        }
+    }
+    # längste Wurzel gewinnt (APPDATA vor USERPROFILE)
+    foreach ($n in @($roots.Keys | Sort-Object { $roots[$_].Length } -Descending)) {
+        $root = $roots[$n].TrimEnd('\')
+        if ($path -ieq $root) { return "`$env:$n" }
+        if ($path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) {
+            return "`$env:$n" + $path.Substring($root.Length)
+        }
+    }
+    return $path
+}
+function Resolve-GitRepoUrl([string]$value) {
+    if (-not $value) { return $null }
+    $value = $value.Trim()
+    if ($value -match '^[\w.-]+/[\w.-]+$') { return "https://github.com/$value.git" }
+    if ($value -match '^https://github\.com/([\w.-]+)/([\w.-]+?)(\.git)?/?$') { return "https://github.com/$($Matches[1])/$($Matches[2]).git" }
+    return $value
+}
+function Get-GitFolderName([string]$repo) {
+    $n = ($repo.TrimEnd('/') -split '/')[-1]
+    return ($n -replace '\.git$', '')
+}
+# Status-Entscheidung ohne git-Aufruf: aktuell/Update/fehlt/FEHLER
+function Get-GitFolderStatus([bool]$exists, [bool]$isRepo, [bool]$dirty, [string]$localSha, [string]$remoteSha, [bool]$diverged) {
+    if (-not $exists) { return 'fehlt' }
+    if (-not $isRepo) { return 'FEHLER' }
+    if ($dirty -or $diverged) { return 'FEHLER' }
+    if (-not $remoteSha) { return 'FEHLER' }
+    if ($localSha -eq $remoteSha) { return 'aktuell' }
+    return 'Update'
+}
+function Invoke-Git([string[]]$gitArgs) {
+    $out = & git @gitArgs 2>&1
+    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = (@($out) -join "`n").Trim() }
+}
+function Get-GitFolderRows([int]$startNr) {
+    $rows = @(); $i = $startNr
+    $hasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
+    foreach ($g in $script:GitFolders) {
+        $i++
+        $branch = if ($g.Branch) { $g.Branch } else { 'main' }
+        $name = if ($g.Name) { $g.Name } else { Get-GitFolderName $g.Repo }
+        $inst = $null; $neu = $null; $status = 'FEHLER'
+        try {
+            if (-not $hasGit) { throw 'git ist nicht installiert oder nicht im PATH' }
+            $path = Resolve-EnvPath $g.Path
+            $url = Resolve-GitRepoUrl $g.Repo
+            $exists = Test-Path $path
+            $isRepo = $exists -and (Test-Path (Join-Path $path '.git'))
+            $dirty = $false; $localSha = $null; $diverged = $false
+            if ($isRepo) {
+                $localSha = (Invoke-Git @('-C', $path, 'rev-parse', 'HEAD')).Text
+                $cur = (Invoke-Git @('-C', $path, 'rev-parse', '--abbrev-ref', 'HEAD')).Text
+                $inst = "$($localSha.Substring(0, [Math]::Min(7, $localSha.Length))) ($cur)"
+                $dirty = [bool](Invoke-Git @('-C', $path, 'status', '--porcelain')).Text
+            }
+            $remoteSha = $null
+            $ls = Invoke-Git @('ls-remote', $url, "refs/heads/$branch")
+            if ($ls.Code -eq 0 -and $ls.Text) { $remoteSha = ($ls.Text -split '\s+')[0] }
+            if ($isRepo -and $remoteSha -and $localSha -ne $remoteSha) {
+                # divergiert? Remote-Commit lokal unbekannt oder kein Vorfahre
+                $known = (Invoke-Git @('-C', $path, 'cat-file', '-e', "$remoteSha^{commit}")).Code -eq 0
+                if ($known) {
+                    $diverged = (Invoke-Git @('-C', $path, 'merge-base', '--is-ancestor', $localSha, $remoteSha)).Code -ne 0
+                }
+            }
+            $status = Get-GitFolderStatus $exists $isRepo $dirty $localSha $remoteSha $diverged
+            $neu = if ($dirty) { 'lokale Änderungen' }
+                   elseif ($diverged) { 'divergiert' }
+                   elseif ($exists -and -not $isRepo) { 'kein Git-Repo' }
+                   elseif ($remoteSha) { "$($remoteSha.Substring(0, 7)) ($branch)" }
+                   else { "Branch $branch nicht gefunden" }
+        } catch { $neu = $_.Exception.Message; $status = 'FEHLER' }
+        $rows += [pscustomobject]@{
+            Nr = $i; Name = $name; Installiert = $inst; Neueste = $neu; Status = $status
+            Quelle = 'git'; App = [pscustomobject]@{ Name = $name; Type = 'git'; GitFolder = $g }; Latest = $null
+        }
+    }
+    return $rows
+}
+function Update-GitFolder($g) {
+    $branch = if ($g.Branch) { $g.Branch } else { 'main' }
+    $name = if ($g.Name) { $g.Name } else { Get-GitFolderName $g.Repo }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Show-SafeColorText "  $name übersprungen: git ist nicht installiert oder nicht im PATH" -Color Error; return
+    }
+    $path = Resolve-EnvPath $g.Path
+    $url = Resolve-GitRepoUrl $g.Repo
+    if (-not (Test-Path $path)) {
+        if ($DryRun) { Write-Host "  [DryRun] würde $name klonen: $url -> $path"; return }
+        $parent = Split-Path -Parent $path
+        if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        Write-Host "  Klone $name ($branch) nach $path ..."
+        $r = Invoke-Git @('clone', '--branch', $branch, $url, $path)
+        if ($r.Code -ne 0) { throw "git clone fehlgeschlagen: $($r.Text)" }
+        Show-SafeColorText "  $name geklont." -Color Ok; return
+    }
+    if (-not (Test-Path (Join-Path $path '.git'))) {
+        Show-SafeColorText "  $name übersprungen: $path existiert, ist aber kein Git-Repo. Nichts überschrieben." -Color Error; return
+    }
+    if ((Invoke-Git @('-C', $path, 'status', '--porcelain')).Text) {
+        Show-SafeColorText "  $name übersprungen: lokale Änderungen in $path. Erst committen/stashen, setup-apps überschreibt nichts." -Color Action; return
+    }
+    if ($DryRun) { Write-Host "  [DryRun] würde $name aktualisieren (fetch + pull --ff-only) in $path"; return }
+    $f = Invoke-Git @('-C', $path, 'fetch', 'origin', $branch)
+    if ($f.Code -ne 0) { throw "git fetch fehlgeschlagen: $($f.Text)" }
+    $p = Invoke-Git @('-C', $path, 'pull', '--ff-only', 'origin', $branch)
+    if ($p.Code -ne 0) {
+        Show-SafeColorText "  $name übersprungen: kein Fast-Forward möglich (divergiert?). Nichts verändert." -Color Action; return
+    }
+    Show-SafeColorText "  $name aktuell." -Color Ok
+}
+function Add-GitFolder([string]$repo, [string]$path, [string]$name, [string]$branch) {
+    if (-not $branch) { $branch = 'main' }
+    if (-not $name) { $name = Get-GitFolderName $repo }
+    $stored = ConvertTo-EnvPath $path
+    foreach ($g in $script:GitFolders) {
+        if ($g.Name -eq $name) { throw "Git-Ordner '$name' gibt es schon (Pfad $($g.Path))" }
+        if ((Resolve-EnvPath $g.Path) -ieq (Resolve-EnvPath $stored)) { throw "Pfad $stored ist schon als '$($g.Name)' eingetragen" }
+    }
+    $entry = [pscustomobject]@{ Name = $name; Repo = $repo; Path = $stored; Branch = $branch }
+    $script:GitFolders = @($script:GitFolders) + $entry
+    $cfgUrl = if ($config -and $config.PSObject.Properties['ListUrl']) { $config.ListUrl } else { $ListUrl }
+    Save-Config $AppDir $cfgUrl $script:CustomLists $script:GitFolders
+    Show-SafeColorText "Git-Ordner aufgenommen: $name ($repo, $branch) -> $stored" -Color Ok
+    return $entry
+}
+function Show-GitFolders {
+    while ($true) {
+        Clear-Screen
+        Show-SafeColorText 'Git-Ordner (lokale Arbeitskopien, werden mit aktualisiert)' -Color Nav
+        Write-Host ''
+        if ($script:GitFolders.Count -eq 0) { Show-SafeColorText '  (noch keine)' -Color Muted }
+        for ($i = 0; $i -lt $script:GitFolders.Count; $i++) {
+            $g = $script:GitFolders[$i]
+            Write-Host "  [$($i + 1)] $($g.Name)  $($g.Repo) ($($g.Branch)) -> $($g.Path)"
+        }
+        Write-Host ''
+        Write-Host '  [a] hinzufügen   -Nummer = entfernen   Enter = zurück'
+        $in = (Read-Host 'Eingabe').Trim()
+        if (-not $in) { return }
+        if ($in -match '^-(\\d+)$') {
+            $n = [int]$Matches[1]
+            if ($n -ge 1 -and $n -le $script:GitFolders.Count) {
+                $gone = $script:GitFolders[$n - 1]
+                if (Read-YesNo "  $($gone.Name) aus der Config entfernen? (Ordner bleibt)") {
+                    $script:GitFolders = @($script:GitFolders | Where-Object { $_ -ne $gone })
+                    $cfgUrl = if ($config -and $config.PSObject.Properties['ListUrl']) { $config.ListUrl } else { $ListUrl }
+                    Save-Config $AppDir $cfgUrl $script:CustomLists $script:GitFolders
+                    Show-SafeColorText "Entfernt: $($gone.Name)" -Color Action
+                }
+            }
+            Wait-Enter
+        } elseif ($in -ieq 'a') {
+            $repo = (Read-Host '  Repo (owner/repo oder URL)').Trim()
+            if ($repo) {
+                $defName = Get-GitFolderName $repo
+                $name = (Read-Host "  Name [Enter = $defName]").Trim()
+                if (-not $name) { $name = $defName }
+                $path = (Read-Host '  Pfad (z. B. $env:APPDATA\PrusaSlicer3-dev\lua)').Trim()
+                $branch = (Read-Host '  Branch [Enter = main]').Trim()
+                if ($path) {
+                    try { [void](Add-GitFolder $repo $path $name $branch) }
+                    catch { Show-SafeColorText "  $($_.Exception.Message)" -Color Error }
+                }
+            }
+            Wait-Enter
+        }
+    }
+}
+
 function Get-StatusRows($apps, $state) {
     Show-SafeColorText "Prüfe $($apps.Count) Apps ..." -Color Muted
     $i = 0
@@ -1601,6 +1822,9 @@ function Get-StatusRows($apps, $state) {
             App         = $app
             Latest      = $latest
         }
+    }
+    if ($script:GitFolders -and $script:GitFolders.Count -gt 0) {
+        Get-GitFolderRows $i
     }
 }
 
@@ -1635,8 +1859,12 @@ function Invoke-Install($rows, $state) {
     # nicht prüfbar ist nicht "nichts zu tun": zählt als Fehler
     $failed = @()
     foreach ($r in @($rows | Where-Object { $_.Status -eq 'FEHLER' })) {
-        Show-SafeColorText "  Nicht geprüft: $($r.Name) ($($r.Neueste))" -Color Error
-        $failed += $r.Name
+        if ($r.App.Type -eq 'git') {
+            Show-SafeColorText "  Git-Ordner $($r.Name) übersprungen: $($r.Neueste)" -Color Action
+        } else {
+            Show-SafeColorText "  Nicht geprüft: $($r.Name) ($($r.Neueste))" -Color Error
+            $failed += $r.Name
+        }
     }
     $todo = @($rows | Where-Object { $_.Status -ne 'FEHLER' })
     if ($todo.Count -eq 0 -and -not $failed) { Write-Host 'Nichts zu tun.'; return $true }
@@ -1651,7 +1879,8 @@ function Invoke-Install($rows, $state) {
                     Start-SelfApply $staging $false
                     Show-SafeColorText "setup-apps $($r.Latest.Version) gestaged, wird nach Prozessende angewendet." -Color Ok
                 }
-            } else { Install-App $r.App $r.Latest $state }
+            } elseif ($r.App.Type -eq 'git') { Update-GitFolder $r.App.GitFolder }
+            else { Install-App $r.App $r.Latest $state }
         }
         catch { Show-SafeColorText "  FEHLER bei $($r.Name): $($_.Exception.Message)" -Color Error; $failed += $r.Name }
     }
@@ -1998,6 +2227,7 @@ function Show-SoftwareMenu {
             (New-MenuItem '2' 'Eigene Weblisten verwalten' " ($($script:CustomLists.Count))")
             (New-MenuItem '3' 'Eigene Apps bearbeiten' ' (apps.local.csv)')
             (New-MenuItem '4' 'Online-Liste / Einrichtung ändern')
+            (New-MenuItem '5' 'Git-Ordner verwalten' " ($($script:GitFolders.Count))")
             (New-MenuItem 'z' 'Zurück' '' 'Muted' 'Muted')
         )
         switch ($choice) {
@@ -2005,6 +2235,7 @@ function Show-SoftwareMenu {
             '2' { Show-CustomLists; $script:MenuApps = Import-AppList; Update-MenuRows }
             '3' { Invoke-MenuEditLocal }
             '4' { Invoke-MenuConfigure }
+            '5' { Show-GitFolders; Update-MenuRows }
             { $_ -in 'z', 'q', '' } { return }
             default { Show-SafeColorText "Unbekannte Auswahl: $choice" -Color Error; Start-Sleep -Seconds 1 }
         }
@@ -2145,6 +2376,12 @@ if ($SelfUpdate) {
     return
 }
 if ($AddList) { [void](Add-CustomList $AddList) }
+if ($AddGit) {
+    if (-not $GitPath) { Show-SafeColorText '-AddGit braucht -GitPath <pfad>.' -Color Error; exit 1 }
+    try { [void](Add-GitFolder $AddGit $GitPath $GitName $GitBranch) }
+    catch { Show-SafeColorText $_.Exception.Message -Color Error; exit 2 }
+    if (-not ($Update -or $All -or $List)) { return }
+}
 
 $apps  = Import-AppList
 $state = Get-State
@@ -2185,7 +2422,7 @@ if ($Check) {
     return
 }
 # -AddList allein nimmt nur die Liste auf und zeigt den Status, installiert nichts
-if ($AddList -and -not ($Update -or $All -or $Install)) { return }
+if (($AddList -or $AddGit) -and -not ($Update -or $All -or $Install)) { return }
 
 $selected = @()
 $unknown = @()

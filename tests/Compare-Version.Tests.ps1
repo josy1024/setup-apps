@@ -7,7 +7,7 @@
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Test-YesAnswer', 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh', 'Get-SchemaVersion', 'Test-SchemaSupported', 'Get-InstallStagingPath', 'Test-InstallFolderTrusted'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh', 'Get-SchemaVersion', 'Test-SchemaSupported', 'Get-InstallStagingPath', 'Test-InstallFolderTrusted', 'Resolve-EnvPath', 'ConvertTo-EnvPath', 'Resolve-GitRepoUrl', 'Get-GitFolderName', 'Get-GitFolderStatus'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -299,5 +299,45 @@ Describe 'Transaktionaler Install' {
         Test-InstallFolderTrusted ([pscustomobject]@{ Folder = 'FreeCAD-26.3' }) 'FreeCAD-26.3' | Should -BeTrue
         Test-InstallFolderTrusted ([pscustomobject]@{ Folder = 'FreeCAD-26.2' }) 'FreeCAD-26.3' | Should -BeFalse
         Test-InstallFolderTrusted $null 'FreeCAD-26.3' | Should -BeFalse
+    }
+}
+
+Describe 'Git-Ordner Pfade' {
+    It 'absoluter APPDATA-Pfad wird $env:-Form' {
+        $roots = @{ APPDATA = 'C:\Users\AdmJosy\AppData\Roaming'; USERPROFILE = 'C:\Users\AdmJosy' }
+        ConvertTo-EnvPath 'C:\Users\AdmJosy\AppData\Roaming\PrusaSlicer3-dev\lua' $roots |
+            Should -Be '$env:APPDATA\PrusaSlicer3-dev\lua'
+    }
+    It '$env:-Form bleibt, fremder Pfad bleibt' {
+        ConvertTo-EnvPath '$env:APPDATA\lua' @{} | Should -Be '$env:APPDATA\lua'
+        ConvertTo-EnvPath 'D:\repos\lua' @{ APPDATA = 'C:\Users\AdmJosy\AppData\Roaming' } | Should -Be 'D:\repos\lua'
+    }
+    It 'aufloesen $env: und %NAME%' {
+        $envMap = @{ APPDATA = 'C:\Users\AdmJosy\AppData\Roaming' }
+        Resolve-EnvPath '$env:APPDATA\PrusaSlicer3-dev\lua' $envMap |
+            Should -Be 'C:\Users\AdmJosy\AppData\Roaming\PrusaSlicer3-dev\lua'
+        Resolve-EnvPath '%APPDATA%\lua' $envMap | Should -Be 'C:\Users\AdmJosy\AppData\Roaming\lua'
+    }
+    It 'fehlende Variable wirft klar' {
+        { Resolve-EnvPath '$env:GIBTSNICHT_XYZ\lua' @{} } | Should -Throw '*GIBTSNICHT_XYZ*'
+    }
+}
+
+Describe 'Git-Ordner Status' {
+    It 'fehlt / kein Repo / dirty / divergiert / aktuell / Update' {
+        Get-GitFolderStatus $false $false $false $null 'abc' $false | Should -Be 'fehlt'
+        Get-GitFolderStatus $true $false $false $null 'abc' $false | Should -Be 'FEHLER'
+        Get-GitFolderStatus $true $true $true 'abc' 'def' $false | Should -Be 'FEHLER'
+        Get-GitFolderStatus $true $true $false 'abc' 'def' $true | Should -Be 'FEHLER'
+        Get-GitFolderStatus $true $true $false 'abc' 'abc' $false | Should -Be 'aktuell'
+        Get-GitFolderStatus $true $true $false 'abc' 'def' $false | Should -Be 'Update'
+        Get-GitFolderStatus $true $true $false 'abc' $null $false | Should -Be 'FEHLER'
+    }
+    It 'Repo-Normalisierung' {
+        Resolve-GitRepoUrl 'josy1024/prusaslicer-lua' | Should -Be 'https://github.com/josy1024/prusaslicer-lua.git'
+        Resolve-GitRepoUrl 'https://github.com/josy1024/prusaslicer-lua' | Should -Be 'https://github.com/josy1024/prusaslicer-lua.git'
+        Resolve-GitRepoUrl 'https://github.com/josy1024/prusaslicer-lua.git' | Should -Be 'https://github.com/josy1024/prusaslicer-lua.git'
+        Resolve-GitRepoUrl 'git@github.com:josy1024/prusaslicer-lua.git' | Should -Be 'git@github.com:josy1024/prusaslicer-lua.git'
+        Get-GitFolderName 'josy1024/prusaslicer-lua' | Should -Be 'prusaslicer-lua'
     }
 }

@@ -153,6 +153,12 @@
     <code>apps.local.csv</code>. Whole lists work too: menu <code>[3] &gt; [2]</code> or
     <code>-AddList &lt;weblink&gt;</code> adds a custom app list that is refreshed
     first on every run and cached robustly, so it keeps working offline.</p>
+  <p>Local git working copies too: menu <code>[3] &gt; [5]</code> or
+    <code>.\Setup-Apps.ps1 -AddGit josy1024/prusaslicer-lua -GitPath "$env:APPDATA\PrusaSlicer3-dev\lua"</code>
+    stores the folder in your local config (path in <code>$env:</code> form, resolved at
+    runtime) and updates it with <code>[1]</code> / <code>-Update</code>: clone if missing,
+    else <code>pull --ff-only</code>. Local changes are never overwritten, dirty or
+    diverged folders are skipped with a warning.</p>
   <p>By hand, one line in <code>apps.csv</code> (for everyone) or <code>apps.local.csv</code> (only this PC):</p>
   <div class="code">
     <pre>Name,Type,Source,AssetPattern,Channel,TagFilter,Exe,Description
