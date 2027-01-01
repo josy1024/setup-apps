@@ -139,7 +139,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.9.2'
+$script:Version = '1.9.3'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $GitPath -or $ConfigMode -or $InstallTask -or $RemoveTask -or $Help)
 # -Config/-ConfigDir gleich sichern. Parameter heißen intern ConfigMode/
 # ConfigDirParam, weil $config und $ConfigDir weiter unten die eigenen
@@ -1969,8 +1969,15 @@ function Show-GitFolders {
     }
 }
 
+# Startzeile vor den langsamen Checks, Singular/Plural sauber
+function Format-StatusCheckLine([int]$appCount, [int]$repoCount) {
+    $appWord = if ($appCount -eq 1) { 'App' } else { 'Apps' }
+    $repoWord = if ($repoCount -eq 1) { 'GitHub-Repo' } else { 'GitHub-Repos' }
+    return "Prüfe $appCount $appWord und $repoCount $repoWord ..."
+}
+
 function Get-StatusRows($apps, $state) {
-    Show-SafeColorText "Prüfe $($apps.Count) Apps ..." -Color Muted
+    Show-SafeColorText (Format-StatusCheckLine @($apps).Count @($script:GitFolders).Count) -Color Muted
     $i = 0
     foreach ($app in $apps) {
         $i++

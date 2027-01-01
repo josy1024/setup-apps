@@ -7,7 +7,7 @@
     $ast.FindAll({
         $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $args[0].Name -in 'Test-YesAnswer', 'Split-VersionTokens', 'Compare-Version', 'Resolve-ListUrl', 'Test-ShortcutAllowed',
-        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh', 'Get-SchemaVersion', 'Test-SchemaSupported', 'Get-InstallStagingPath', 'Test-InstallFolderTrusted', 'Resolve-EnvPath', 'ConvertTo-EnvPath', 'Resolve-GitRepoUrl', 'Get-GitFolderName', 'Get-GitFolderStatus'
+        'Resolve-GitHubRepo', 'Get-PortableAssets', 'ConvertTo-AssetPattern', 'ConvertTo-AppRows', 'Select-PackageAsset', 'Get-SemanticColor', 'Get-PlainText', 'Test-SelfApp', 'Get-SelfUpdaterScript', 'Get-DefaultAppDirFromPath', 'Get-ConfigDirFromEnv', 'Move-MenuSelection', 'Get-SelfInstallDir', 'Test-SamePath', 'Get-ApiCacheName', 'Test-CacheFresh', 'Get-SchemaVersion', 'Test-SchemaSupported', 'Get-InstallStagingPath', 'Test-InstallFolderTrusted', 'Resolve-EnvPath', 'ConvertTo-EnvPath', 'Resolve-GitRepoUrl', 'Get-GitFolderName', 'Get-GitFolderStatus', 'Format-StatusCheckLine'
     }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 }
 
@@ -339,5 +339,17 @@ Describe 'Git-Ordner Status' {
         Resolve-GitRepoUrl 'https://github.com/josy1024/prusaslicer-lua.git' | Should -Be 'https://github.com/josy1024/prusaslicer-lua.git'
         Resolve-GitRepoUrl 'git@github.com:josy1024/prusaslicer-lua.git' | Should -Be 'git@github.com:josy1024/prusaslicer-lua.git'
         Get-GitFolderName 'josy1024/prusaslicer-lua' | Should -Be 'prusaslicer-lua'
+    }
+}
+
+Describe 'Format-StatusCheckLine' {
+    It '<Apps> Apps, <Repos> Repos' -ForEach @(
+        @{ Apps = 0; Repos = 0; Expected = 'Prüfe 0 Apps und 0 GitHub-Repos ...' }
+        @{ Apps = 1; Repos = 1; Expected = 'Prüfe 1 App und 1 GitHub-Repo ...' }
+        @{ Apps = 6; Repos = 3; Expected = 'Prüfe 6 Apps und 3 GitHub-Repos ...' }
+        @{ Apps = 1; Repos = 0; Expected = 'Prüfe 1 App und 0 GitHub-Repos ...' }
+        @{ Apps = 0; Repos = 1; Expected = 'Prüfe 0 Apps und 1 GitHub-Repo ...' }
+    ) {
+        Format-StatusCheckLine $Apps $Repos | Should -Be $Expected
     }
 }
