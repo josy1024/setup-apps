@@ -310,7 +310,9 @@ Describe 'Unbeaufsichtigter Lauf' {
             $state = Get-State 3>$null
             $state.Count | Should -Be 0
             $StateFile | Should -Not -Exist
-            (Get-Content "$StateFile.kaputt" -Raw) | Should -Match 'FreeCAD'
+            $corrupt = @(Get-ChildItem (Split-Path $StateFile) -Filter 'apps.state.json.corrupt-*')
+            $corrupt.Count | Should -Be 1
+            (Get-Content $corrupt[0].FullName -Raw) | Should -Match 'FreeCAD'
         }
         It 'schreiben und lesen, ohne Temp-Rest' {
             Save-State @{ Demo = [pscustomobject]@{ Version = '1.0'; Folder = 'Demo-1.0' } }

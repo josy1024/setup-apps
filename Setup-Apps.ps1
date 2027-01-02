@@ -139,7 +139,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoList       = Join-Path $ScriptDir 'apps.csv'
 $DefaultListUrl = 'https://raw.githubusercontent.com/josy1024/setup-apps/main/apps.csv'
-$script:Version = '1.9.3'
+$script:Version = '1.10.0'
 $Interactive    = -not ($Install -or $All -or $Update -or $List -or $Prune -or $SelfUpdate -or $Check -or $Add -or $AddList -or $AddGit -or $GitPath -or $ConfigMode -or $InstallTask -or $RemoveTask -or $Help)
 # -Config/-ConfigDir gleich sichern. Parameter heißen intern ConfigMode/
 # ConfigDirParam, weil $config und $ConfigDir weiter unten die eigenen
@@ -453,6 +453,48 @@ function Get-SchemaVersion($obj) {
 }
 function Test-SchemaSupported([int]$version) { return ($version -le $script:SchemaVersion) }
 
+# Backup + Selbstheilung fuer Config/State (1.10.0): Vor jedem Speichern liegt
+# die letzte gueltige Fassung als .bak daneben, geschrieben wird atomar. Ist die
+# Datei unlesbar (Abbruch, Platte voll), kommt sie aus dem .bak zurueck, die
+# kaputte Fassung wird als .corrupt-<datum> weggelegt, nie geloescht. Ein .bak
+# mit neuerem Schema wird nicht zurueckgespielt.
+function Get-JsonFileObject([string]$path) {
+    if (-not (Test-Path $path)) { return $null }
+    $text = Get-Content $path -Raw
+    if (-not $text -or -not $text.Trim()) { throw "leer: $path" }
+    return ($text | ConvertFrom-Json)
+}
+function Save-FileBackup([string]$path) {
+    if (-not (Test-Path $path)) { return $false }
+    try {
+        $obj = Get-JsonFileObject $path
+        if (-not (Test-SchemaSupported (Get-SchemaVersion $obj))) { return $false }
+        Write-SharedFile "$path.bak" (Get-Content $path -Raw)
+        return $true
+    } catch { return $false }
+}
+function Repair-JsonFileFromBackup([string]$path, [string]$label) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $corrupt = "$path.corrupt-$stamp"
+    if (Test-Path $corrupt) { $corrupt = "$path.corrupt-$stamp-" + [guid]::NewGuid().ToString('N').Substring(0, 6) }
+    try { Move-Item $path $corrupt -Force } catch { $corrupt = $path }
+    $bak = "$path.bak"
+    if (Test-Path $bak) {
+        try {
+            $obj = Get-JsonFileObject $bak
+            if (-not (Test-SchemaSupported (Get-SchemaVersion $obj))) {
+                Write-Warning "$label unlesbar, Backup hat neueres Schema $(Get-SchemaVersion $obj) und wird nicht zurueckgespielt. Kaputte Datei: $corrupt"
+                return $null
+            }
+            Write-SharedFile $path (Get-Content $bak -Raw)
+            Show-SafeColorText "$label war unlesbar und wurde aus dem Backup repariert ($bak). Kaputte Datei liegt als $corrupt daneben." -Color Action
+            return $obj
+        } catch { }
+    }
+    Write-Warning "$label unlesbar und kein gueltiges Backup vorhanden. Kaputte Datei: $corrupt"
+    return $null
+}
+
 # Reparatur: Bis 1.9.0 schrieb Save-Config ohne -Depth, PowerShell schnitt
 # GitFolders-Objekte auf "@{Name=...; Repo=...; Path=...; Branch=...}"-Strings
 # ab. Solche Eintraege beim Laden zurueck in Objekte parsen, damit sie wieder
@@ -483,8 +525,10 @@ function Repair-GitFolderEntry($entry) {
 
 function Read-Config {
     if (Test-Path $ConfigFile) {
-        try {
-            $cfg = (Get-Content $ConfigFile -Raw | ConvertFrom-Json)
+        $cfg = $null
+        try { $cfg = Get-JsonFileObject $ConfigFile }
+        catch { $cfg = Repair-JsonFileFromBackup $ConfigFile 'Konfiguration' }
+        if ($cfg) {
             if (-not (Test-SchemaSupported (Get-SchemaVersion $cfg))) {
                 $script:ConfigSchemaTooNew = $true
                 Write-Warning "Konfiguration hat Schema $(Get-SchemaVersion $cfg), dieses setup-apps kennt nur $script:SchemaVersion - wird nicht ueberschrieben: $ConfigFile"
@@ -499,7 +543,7 @@ function Read-Config {
                 })
             }
             return $cfg
-        } catch { Write-Warning "Konfiguration unlesbar: $ConfigFile" }
+        }
     }
     return $null
 }
@@ -520,8 +564,10 @@ function Save-Config([string]$appDir, [string]$listUrl, $customLists, $gitFolder
     }
     if ($script:ConfigSchemaTooNew) { Write-Warning "Konfiguration nicht gespeichert (Schema zu neu): $ConfigFile"; return }
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
-    [pscustomobject]@{ schema = $script:SchemaVersion; AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists); GitFolders = @($gitFolders) } |
-        ConvertTo-Json -Depth 5 | Set-Content -Path $ConfigFile -Encoding UTF8
+    [void](Save-FileBackup $ConfigFile)
+    $jsonText = [pscustomobject]@{ schema = $script:SchemaVersion; AppDir = $appDir; ListUrl = $listUrl; CustomLists = @($customLists); GitFolders = @($gitFolders) } |
+        ConvertTo-Json -Depth 5
+    Write-SharedFile $ConfigFile $jsonText
     Show-SafeColorText "Gespeichert: $ConfigFile" -Color Muted
 }
 
@@ -640,6 +686,88 @@ function Read-SharedFile([string]$path) {
             Start-Sleep -Milliseconds 10
         }
     }
+}
+
+# Lauf-Lock fuer aendernde Laeufe (1.10.0): Menue und Daily Task koennen
+# gleichzeitig starten. Atomare Dateien verhindern halbe Dateien, aber keine
+# doppelten Installs, Junction-Rennen oder doppelten git pull. Darum nimmt
+# jeder aendernde Lauf (Install/Update/Git-Pull/Prune) ein Lock im Cache,
+# reine Status-Laeufe (-List/-Help/-Check) bleiben frei, DryRun nimmt keines.
+# Zweiter aendernder Lauf wartet kurz und meldet dann klar, wer laeuft.
+# Stale Lock (PID tot oder aelter als 4h) wird mit Meldung uebernommen.
+$script:RunLockWaitSeconds = 10
+$script:RunLockHeld = $false
+function Get-RunLockPath { return (Join-Path $CacheDir 'run.lock.json') }
+function Get-RunLockDecision($lockInfo, [bool]$pidAlive, [datetime]$now) {
+    if (-not $lockInfo) { return 'free' }
+    if ([int]$lockInfo.Pid -eq -1) { return 'active' }
+    if (-not $lockInfo.Pid) { return 'stale' }
+    if ([int]$lockInfo.Pid -eq $PID) { return 'own' }
+    if (-not $pidAlive) { return 'stale' }
+    $started = [datetime]::MinValue
+    if (-not [datetime]::TryParse([string]$lockInfo.Started, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$started)) { return 'stale' }
+    if (($now - $started).TotalHours -gt 4) { return 'stale' }
+    return 'active'
+}
+function Read-RunLock {
+    $path = Get-RunLockPath
+    if (-not (Test-Path $path)) { return $null }
+    try { return (Get-Content $path -Raw | ConvertFrom-Json) }
+    catch {
+        # Gerade erst angelegt und noch leer = anderer Lauf startet, nicht stale.
+        # Alt und unlesbar = Rest eines Absturzes, darf uebernommen werden.
+        $age = ((Get-Date) - (Get-Item $path).LastWriteTime).TotalSeconds
+        if ($age -lt 10) { return [pscustomobject]@{ Pid = -1; Mode = 'startet gerade'; Started = '' } }
+        return [pscustomobject]@{ Pid = 0; Mode = 'unlesbar'; Started = '' }
+    }
+}
+function Enter-RunLock([string]$mode) {
+    if ($DryRun) { return $true }
+    if ($script:RunLockHeld) { return $true }
+    New-Item -ItemType Directory -Path $CacheDir -Force | Out-Null
+    $path = Get-RunLockPath
+    $deadline = (Get-Date).AddSeconds($script:RunLockWaitSeconds)
+    while ($true) {
+        $info = Read-RunLock
+        $alive = $false
+        if ($info -and $info.Pid) { $alive = [bool](Get-Process -Id ([int]$info.Pid) -ErrorAction SilentlyContinue) }
+        $decision = Get-RunLockDecision $info $alive (Get-Date)
+        if ($decision -eq 'own') { $script:RunLockHeld = $true; return $true }
+        if ($decision -in 'free', 'stale') {
+            if ($decision -eq 'stale') {
+                Show-SafeColorText "Altes Lauf-Lock uebernommen (PID $($info.Pid), Modus $($info.Mode), seit $($info.Started) - Prozess laeuft nicht mehr)." -Color Action
+            }
+            $mine = [pscustomobject]@{ Pid = $PID; Started = (Get-Date).ToString('o'); Mode = $mode }
+            try {
+                $stream = New-Object IO.FileStream($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                try {
+                    $bytes = [Text.Encoding]::UTF8.GetBytes(($mine | ConvertTo-Json))
+                    $stream.Write($bytes, 0, $bytes.Length)
+                } finally { $stream.Dispose() }
+                $script:RunLockHeld = $true
+                return $true
+            } catch {
+                if ($decision -eq 'stale') { Remove-Item $path -Force -ErrorAction SilentlyContinue; continue }
+                # anderer Lauf war schneller, unten warten/melden
+            }
+        }
+        if ((Get-Date) -ge $deadline) {
+            Show-SafeColorText "Ein anderer setup-apps-Lauf aendert gerade etwas (PID $($info.Pid), Modus $($info.Mode), seit $($info.Started)). Nichts doppelt gestartet, bitte spaeter erneut versuchen." -Color Error
+            return $false
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+function Exit-RunLock {
+    if (-not $script:RunLockHeld) { return }
+    $script:RunLockHeld = $false
+    if ($DryRun) { return }
+    $info = Read-RunLock
+    if ($info -and [int]$info.Pid -eq $PID) { Remove-Item (Get-RunLockPath) -Force -ErrorAction SilentlyContinue }
+}
+function Invoke-WithRunLock([string]$mode, [scriptblock]$action) {
+    if (-not (Enter-RunLock $mode)) { return $false }
+    try { return (& $action) } finally { Exit-RunLock }
 }
 
 # GitHub-API mit Cache: ETag (304 kostet kein Rate-Limit), 15 min frisch,
@@ -1200,11 +1328,11 @@ function Get-State {
     if ($null -ne $text) {
         try { $obj = $text | ConvertFrom-Json }
         catch {
-            # halb geschrieben (Reboot, Platte voll): weglegen statt bei jedem Lauf abbrechen.
-            # Was installiert ist, erkennt Get-Installed dann an den Ordnern.
-            Move-Item $StateFile "$StateFile.kaputt" -Force
-            Write-Warning "Installationsstand unlesbar, weggelegt als $StateFile.kaputt. Installierte Versionen kommen jetzt aus den Ordnernamen, -Prune kennt die alten Versionen nicht mehr."
-            return @{}
+            # halb geschrieben (Reboot, Platte voll): aus dem .bak reparieren.
+            # Ohne gueltiges Backup leer weiter, Get-Installed erkennt die
+            # installierten Versionen dann an den Ordnernamen.
+            $obj = Repair-JsonFileFromBackup $StateFile 'Installationsstand'
+            if (-not $obj) { return @{} }
         }
         if (-not (Test-SchemaSupported (Get-SchemaVersion $obj))) {
             $script:StateSchemaTooNew = $true
@@ -1221,6 +1349,7 @@ function Save-State($state) {
     if ($script:StateSchemaTooNew) { Write-Warning "Installationsstand nicht gespeichert (Schema zu neu): $StateFile"; return }
     $state['schema'] = $script:SchemaVersion
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+    [void](Save-FileBackup $StateFile)
     # erst daneben schreiben, dann tauschen: ein Abbruch lässt die alte Datei heil
     Write-SharedFile $StateFile ($state | ConvertTo-Json -Depth 5)
 }
@@ -1529,7 +1658,7 @@ function Install-App($app, $latest, $state) {
     Show-SafeColorText "  fertig" -Color Ok
 }
 
-function Invoke-Prune($apps, $state) {
+function Invoke-PruneCore($apps, $state) {
     foreach ($app in $apps) {
         $s = $state[$app.Name]
         if (-not $s -or -not $s.History) { continue }
@@ -1546,6 +1675,50 @@ function Invoke-Prune($apps, $state) {
         if (-not $DryRun) { $s.History = $hist }
     }
     if (-not $DryRun) { Save-State $state }
+}
+
+function Invoke-Prune($apps, $state) {
+    return (Invoke-WithRunLock 'Prune' { Invoke-PruneCore $apps $state; return $true })
+}
+
+# Start-Housekeeping (1.10.0): eigene Reste abgebrochener Laeufe, aelter als
+# 24h, werden weggeraeumt. Nur eigene Muster an eigenen Orten, nichts Fremdes:
+# staging\install-* und Downloads-.part im Cache, *.old-<id> im App-Ordner,
+# *.tmp-<guid> von Write-SharedFile in Cache/Settings. DryRun meldet nur.
+function Test-HousekeepingCandidate([string]$name, [datetime]$lastWrite, [datetime]$now) {
+    if (($now - $lastWrite).TotalHours -le 24) { return $false }
+    return ($name -match '^install-' -or $name -match '\.old-[0-9a-f]{8}$' -or
+            $name -match '\.tmp-[0-9a-f]{32}$' -or $name -match '\.part$')
+}
+function Get-HousekeepingItems([string]$cacheRoot, [string]$appsRoot, [string]$cfgRoot, [datetime]$now) {
+    $found = @()
+    $spots = @(
+        @{ Dir = (Join-Path $cacheRoot 'staging'); Pattern = '^install-' }
+        @{ Dir = (Join-Path $cacheRoot 'downloads'); Pattern = '\.part$|\.tmp-[0-9a-f]{32}$' }
+        @{ Dir = $cacheRoot; Pattern = '\.tmp-[0-9a-f]{32}$' }
+        @{ Dir = $cfgRoot; Pattern = '\.tmp-[0-9a-f]{32}$' }
+        @{ Dir = $appsRoot; Pattern = '\.old-[0-9a-f]{8}$' }
+    )
+    foreach ($spot in $spots) {
+        if (-not $spot.Dir -or -not (Test-Path $spot.Dir)) { continue }
+        foreach ($item in (Get-ChildItem $spot.Dir -Force -ErrorAction SilentlyContinue)) {
+            if ($item.Name -match $spot.Pattern -and (Test-HousekeepingCandidate $item.Name $item.LastWriteTime $now)) {
+                $found += $item.FullName
+            }
+        }
+    }
+    return @($found | Select-Object -Unique)
+}
+function Invoke-Housekeeping {
+    $items = @(Get-HousekeepingItems $CacheDir $AppDir $ConfigDir (Get-Date))
+    if ($items.Count -eq 0) { return }
+    foreach ($itemPath in $items) {
+        if ($DryRun) { Show-SafeColorText "[DryRun] Housekeeping wuerde alten Rest loeschen: $itemPath" -Color Muted }
+        else {
+            Remove-Item $itemPath -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path $itemPath)) { Show-SafeColorText "Housekeeping: alten Rest geloescht: $itemPath" -Color Muted }
+        }
+    }
 }
 
 # --- Optimierung: Programme da? Junction/Verknüpfung auf aktuelle Version? --
@@ -1602,7 +1775,22 @@ function Get-OptimizationIssues($apps, $state) {
     foreach ($app in $apps) {
         if (Test-SelfApp $app) { continue }
         $folder = Get-InstalledFolder $app $state
+        $entry = $state[$app.Name]
+        if ($entry -and $entry.Folder -and -not (Test-Path (Join-Path $AppDir $entry.Folder))) {
+            if ($folder) {
+                $issues += [pscustomobject]@{ Type = 'State'; App = $app; Folder = $folder; Text = "$($app.Name): Installationsstand zeigt auf geloeschten Ordner $($entry.Folder), vorhanden ist $folder" }
+            } else {
+                $issues += [pscustomobject]@{ Type = 'StateMissing'; App = $app; Text = "$($app.Name): Installationsstand zeigt auf geloeschten Ordner $($entry.Folder), keine Version vorhanden (Installation nötig)" }
+                continue
+            }
+        }
         if (-not $folder) { continue }
+        if ($entry -and $entry.Folder -eq $folder -and $entry.Version) {
+            $pattern = '^' + [regex]::Escape($app.Name) + '[-_](\d.*)$'
+            if ($folder -match $pattern -and $Matches[1] -ne [string]$entry.Version) {
+                $issues += [pscustomobject]@{ Type = 'StateVersion'; App = $app; Folder = $folder; Version = $Matches[1]; Text = "$($app.Name): Installationsstand sagt Version $($entry.Version), Ordner $folder ist $($Matches[1])" }
+            }
+        }
         $dest = Join-Path $AppDir $folder
         $exe = Find-AppExe $app $dest
         if (-not $exe) {
@@ -1618,7 +1806,11 @@ function Get-OptimizationIssues($apps, $state) {
             }
         }
         if (-not $linkOk) {
-            $issues += [pscustomobject]@{ Type = 'Junction'; App = $app; Folder = $folder; Text = "$($app.Name): Junction zeigt nicht auf $folder" }
+            $linkItem = Get-Item $link -Force -ErrorAction SilentlyContinue
+            $linkTarget = if ($linkItem -and $linkItem.Target) { [string]@($linkItem.Target)[0] } else { '' }
+            $jText = if ($linkTarget -and -not (Test-Path $linkTarget)) { "$($app.Name): Junction zeigt ins Leere ($linkTarget), aktuell ist $folder" }
+                     else { "$($app.Name): Junction zeigt nicht auf $folder" }
+            $issues += [pscustomobject]@{ Type = 'Junction'; App = $app; Folder = $folder; Text = $jText }
         }
         if (Test-ShortcutAllowed $script:Elevated $NoShortcut) {
             $rel = $exe.Substring($dest.Length).TrimStart('\')
@@ -1648,7 +1840,7 @@ function Invoke-Optimization($apps, $state, [bool]$ask) {
     if ($issues.Count -eq 0) { return $false }
     Write-Host ''
     foreach ($i in $issues) { Show-SafeColorText "  ! $($i.Text)" -Color Action }
-    $fixable = @($issues | Where-Object { $_.Type -ne 'Missing' })
+    $fixable = @($issues | Where-Object { $_.Type -notin 'Missing', 'StateMissing' })
     if ($fixable.Count -eq 0) { return $true }
     if ($DryRun) {
         Show-SafeColorText '[DryRun] Optimierung würde Junctions/Verknüpfungen auf die aktuelle Version setzen.' -Color Muted
@@ -1659,13 +1851,22 @@ function Invoke-Optimization($apps, $state, [bool]$ask) {
     } else {
         Show-SafeColorText 'Optimierungspotenzial erkannt - repariere Junctions/Verknüpfungen ...' -Color Action
     }
+    $stateChanged = $false
     foreach ($i in $fixable) {
         switch ($i.Type) {
             'Junction' { [void](Set-Junction (Join-Path $AppDir $i.App.Name) (Join-Path $AppDir $i.Folder)) }
             'Shortcut' { Set-Shortcut $i.App (Join-Path $AppDir $i.App.Name) }
             'ScriptShortcut' { Set-ScriptShortcut }
+            'State' {
+                $state[$i.App.Name].Folder = $i.Folder
+                $vPattern = '^' + [regex]::Escape($i.App.Name) + '[-_](\d.*)$'
+                if ($i.Folder -match $vPattern) { $state[$i.App.Name].Version = $Matches[1] }
+                $stateChanged = $true
+            }
+            'StateVersion' { $state[$i.App.Name].Version = $i.Version; $stateChanged = $true }
         }
     }
+    if ($stateChanged) { Save-State $state }
     Show-SafeColorText 'Optimierung fertig.' -Color Ok
     return $true
 }
@@ -2032,6 +2233,9 @@ function Select-UpdateRows($rows, [bool]$installedOnly) {
 }
 
 function Invoke-Install($rows, $state) {
+    return (Invoke-WithRunLock 'Install/Update' { Invoke-InstallCore $rows $state })
+}
+function Invoke-InstallCore($rows, $state) {
     if (-not $DryRun) { Clear-OldDownloads }
     # nicht prüfbar ist nicht "nichts zu tun": zählt als Fehler
     $failed = @()
@@ -2931,11 +3135,12 @@ if ($script:EnvConfigRequested) {
 
 $apps  = Import-AppList
 $state = Get-State
+if (-not $List) { Invoke-Housekeeping }
 
 # Skript-Eintrag im Startmenü pflegen (nicht bei -List/-Prune, die nichts ändern)
 if (-not $List -and -not $Prune) { Set-ScriptShortcut }
 
-if ($Prune) { Invoke-Prune $apps $state; return }
+if ($Prune) { if (-not (Invoke-Prune $apps $state)) { exit 2 }; return }
 
 # ohne Parameter -> Menü
 if ($Interactive) { Show-Menu $apps $state; return }

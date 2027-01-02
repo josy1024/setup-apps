@@ -299,6 +299,19 @@ What is already built in, so a bad day stays a message instead of a broken insta
 - **Config that heals:** config/state carry `"schema": 1`, a newer schema is
   never overwritten blindly, and git-folder entries truncated by an old
   JSON-depth bug are repaired back into objects on load instead of vanishing.
+  Both files are written atomically with a `.bak` of the last good version
+  beside them; an unreadable file is restored from that backup and the broken
+  copy kept as `.corrupt-<date>`, never deleted.
+- **One changing run at a time:** installs, updates, git pulls and prune take
+  a run lock in the cache (PID, start time, mode). A second changing run waits
+  briefly, then says clearly who is running instead of installing twice;
+  status-only runs (`-List`, `-Help`, `-Check`) and `-DryRun` stay free. A
+  stale lock from a dead process is taken over with a message.
+- **Housekeeping:** leftovers of crashed runs older than 24h (install staging,
+  `.old-<id>` folders, temp files, partial downloads) are cleaned up at start,
+  only setup-apps' own patterns in its own folders. The optimization check
+  also catches state pointing at a deleted folder or a version that does not
+  match the folder name, and repairs state, junction and shortcut together.
 - **Links repaired:** the optimization check (menu start, after installs,
   `-Check`) verifies program file, junction and Start menu shortcut and
   repairs them after asking; elevated runs repair junctions only.
