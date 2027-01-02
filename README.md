@@ -323,7 +323,10 @@ What is already built in, so a bad day stays a message instead of a broken insta
   folders are skipped with a warning, never reset, forced or stashed.
 - **Tests that start the script:** besides unit tests, CI checks every script
   parameter against internal variables (AST) and really starts
-  `Setup-Apps.ps1` with an existing config, in PowerShell 7 and 5.1.
+  `Setup-Apps.ps1` with an existing config, in PowerShell 7 and 5.1. Every
+  function in the script (including the embedded ConsoleMenu) is called by at
+  least one Pester test; a coverage guard fails CI when a new function has no
+  test. Network is mocked or served from cache fixtures, never real GitHub.
 
 ## Architecture
 
