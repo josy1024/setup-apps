@@ -5,12 +5,9 @@
 Describe 'FunctionCoverage' {
     BeforeAll {
         $script:ScriptFile = (Resolve-Path (Join-Path $PSScriptRoot '..\\Setup-Apps.ps1')).Path
-        $script:ExtractAll = {
-            $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptFile, [ref]$null, [ref]$null)
-            $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
-                ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
-        }
-        & $script:ExtractAll
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptFile, [ref]$null, [ref]$null)
+        $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+            ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
         $script:OrigShow = ${function:Show-SafeColorText}
         $script:OrigCursor = ${function:Invoke-CursorMenu}
         $script:OrigApi = ${function:Invoke-GitHubApi}
@@ -67,7 +64,9 @@ Describe 'FunctionCoverage' {
         foreach ($n in 'Read-Host', 'Write-Host', 'Invoke-WebRequest', 'Clear-Host', 'Start-Process', 'Start-Transcript') {
             Remove-Item "Function:\\$n" -Force -ErrorAction SilentlyContinue
         }
-        & $script:ExtractAll
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptFile, [ref]$null, [ref]$null)
+        $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+            ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
     }
 
     BeforeEach {
