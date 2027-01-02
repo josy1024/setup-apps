@@ -53,6 +53,7 @@ Describe 'FunctionCoverage' {
             & git -C $dir symbolic-ref HEAD refs/heads/main
             & git -C $dir config user.email 'test@example.org'
             & git -C $dir config user.name 'Test'
+            & git -C $dir config core.autocrlf false
             Set-Content (Join-Path $dir 'datei.txt') 'eins'
             & git -C $dir add .
             & git -C $dir commit -q -m eins
@@ -376,13 +377,16 @@ Describe 'FunctionCoverage' {
             $src = New-GitRepo (Join-Path $script:Root 'gitsrc')
             $work = Join-Path $script:Root 'gitwork'
             & git clone -q $src $work
+            & git -C $work config core.autocrlf false
+            & git -C $work checkout -q -- .
             $g = [pscustomobject]@{ Name = 'gitwork'; Repo = $src; Path = $work; Branch = 'main' }
             $script:GitFolders = @($g)
             $rows = @(Get-GitFolderRows 0)
             $rows[0].Status | Should -Be 'aktuell'
             Set-Content (Join-Path $src 'neu.txt') 'neu'
             & git -C $src add .; & git -C $src commit -q -m neu
-            @(Get-GitFolderRows 0)[0].Status | Should -Be 'Update'
+            $rows2 = @(Get-GitFolderRows 0)
+            $rows2[0].Status | Should -Be 'Update' -Because "Neueste: $($rows2[0].Neueste)" 
             Update-GitFolder $g
             Join-Path $work 'neu.txt' | Should -Exist
             $DryRun = $true
