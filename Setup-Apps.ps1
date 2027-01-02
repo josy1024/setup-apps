@@ -1934,6 +1934,10 @@ function Get-GitFolderStatus([bool]$exists, [bool]$isRepo, [bool]$dirty, [string
     return 'Update'
 }
 function Invoke-Git([string[]]$gitArgs) {
+    # git schreibt auch erwartete Fehler auf stderr (z.B. cat-file auf ein
+    # lokal unbekanntes Objekt). Unter EAP Stop wuerde PS 5.1 daraus einen
+    # Abbruch machen statt den Exitcode zu liefern, darum hier Continue.
+    $ErrorActionPreference = 'Continue'
     $out = & git @gitArgs 2>&1
     return [pscustomobject]@{ Code = $LASTEXITCODE; Text = (@($out) -join "`n").Trim() }
 }
