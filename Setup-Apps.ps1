@@ -2114,7 +2114,7 @@ function Show-GitFolders {
         Write-Host '  [a] hinzufügen / Ordner übernehmen   [u] vorhandene Git-Ordner vorschlagen   -Nummer = entfernen   Enter = zurück'
         $in = (Read-Host 'Eingabe').Trim()
         if (-not $in) { return }
-        if ($in -match '^-(\\d+)$') {
+        if ($in -match '^-(\d+)$') {
             $n = [int]$Matches[1]
             if ($n -ge 1 -and $n -le $script:GitFolders.Count) {
                 $gone = $script:GitFolders[$n - 1]
